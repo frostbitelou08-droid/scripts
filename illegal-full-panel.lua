@@ -534,6 +534,7 @@ local renderer, shootClient, tackleInput
 local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
 local shotStarted, shotSnapUntil = 0, 0
+local shotAimTarget
 local shotHeld, shotMethod = false, nil
 local ignoreAutoOUntil = 0
 local function releaseMouse()
@@ -727,6 +728,7 @@ local function tryShot(goal)
 	end
 	if not pressed then return false end
 	shotHeld = true
+	shotAimTarget = goal
 	shotToken += 1
 	local token = shotToken
 	chargingShot = true
@@ -736,7 +738,12 @@ local function tryShot(goal)
 	task.delay(0.65, function()
 		if not alive or not playing or token ~= shotToken or not chargingShot then return end
 		local character = player.Character
-		local currentGoal = character and opposingGoal(character, true) or goal
+		local currentGoal = shotAimTarget or (character and opposingGoal(character, true)) or goal
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if root and currentGoal then
+			local facing = Vector3.new(currentGoal.X, root.Position.Y, currentGoal.Z)
+			if (facing - root.Position).Magnitude > 0.1 then root.CFrame = CFrame.lookAt(root.Position, facing) end
+		end
 		local currentCam = workspace.CurrentCamera
 		if currentGoal and currentCam then
 			local eye = currentCam.CFrame.Position
@@ -760,7 +767,7 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 1
 	if not cam or not root then return end
 	local now = os.clock()
 	if now < shotSnapUntil then
-		local target = opposingGoal(char, true)
+		local target = shotAimTarget or opposingGoal(char, true)
 		if target then
 			local eye = cam.CFrame.Position
 			if (target - eye).Magnitude > 0.1 then cam.CFrame = CFrame.lookAt(eye, target) end
@@ -836,8 +843,29 @@ local function playTick()
 			local sideLimit = math.max(2, goalSize.X * 0.5 - 1) + math.max(0, math.abs(localPos.Z) - 8) * 0.4
 			goodAngle = math.abs(localPos.X) <= sideLimit and math.abs(localPos.Z) >= 2
 		end
-		if goalVector.Magnitude <= 38 and goodAngle and not chargingShot then
-			if not tryShot(goal) then mode = "NO SHOT CONTROL" end
+		local shotTarget, shotClearance = nil, -math.huge
+		if goalVector.Magnitude <= 65 and goodAngle and goalFrame and goalSize then
+			for _, side in ipairs({0, -0.22, 0.22}) do
+				local point = (goalFrame * CFrame.new(goalSize.X * side, -goalSize.Y * 0.22, 0)).Position
+				local lane = flat(point - root.Position)
+				local clearance = math.huge
+				if lane.Magnitude > 0.1 then
+					for _, other in ipairs(Players:GetPlayers()) do
+						local enemy = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+						if enemy and isOpponent(other) then
+							local offset = flat(enemy.Position - root.Position)
+							local t = offset:Dot(lane) / lane:Dot(lane)
+							if t > 0 and t < 1 then
+								clearance = math.min(clearance, (offset - lane * t).Magnitude)
+							end
+						end
+					end
+					if clearance > shotClearance then shotTarget, shotClearance = point, clearance end
+				end
+			end
+		end
+		if shotTarget and shotClearance >= 3.5 and not chargingShot then
+			if not tryShot(shotTarget) then mode = "NO SHOT CONTROL" end
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
 		end
@@ -1079,12 +1107,7 @@ local function playTick()
 		end
 	end
 	if chargingShot then
-		local toward = flat(goal - root.Position)
-		if toward.Magnitude > 0.1 then
-			local direction = toward.Unit
-			local ok = pcall(controllers.SetMoveCommand, character, direction)
-			if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
-		end
+		stopMoving()
 		return
 	end
 	local delta = flat(target - root.Position)
@@ -1220,7 +1243,7 @@ local function installShotProtocol()
 						if typeof(origin) ~= "Vector3" then origin = root and root.Position end
 						if not origin then return end
 						local preview = name == "Start" or name == "Update" or name == "Charge" or name == "ChargeStart" or name == "KickStart"
-						local target = preview and cam and (origin + cam.CFrame.LookVector * 300) or (char and opposingGoal(char, true))
+						local target = preview and cam and (origin + cam.CFrame.LookVector * 300) or shotAimTarget or (char and opposingGoal(char, true))
 						if not target or (target - origin).Magnitude < 0.1 then return end
 						local dir = (target - origin).Unit
 						if type(aim) == "table" then aim.TargetPosition = target; aim.Direction = dir end
