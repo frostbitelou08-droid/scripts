@@ -1,5 +1,18 @@
 --[[
-    Illegal Soccer - Fly v7   (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v8   (Roblox / Delta executor, MuMu Player)
+
+    v8 (after the v7 SCAN): the MovementUpdate payload is a 16-byte buffer that
+    hold no f32/f64 position, so v7 could patch nothing. v8 MEASURE the format:
+      * REC (5s): with FLY off, walk around / jump while the script record every
+        MovementUpdate buffer together with the real character position.
+      * AUTO-DECODE: every bit window of the buffer is tested for the field whose
+        value track x, y and z (linear fit). If all three are found the fields are
+        kept in S.dec and every MovementUpdate the game send is rewritten with the
+        flight position while FLY is on.
+      * GENTLE FLY: FLY no longer call Suspend / PlatformStand / disable the
+        controller, so the character cannot freeze or lose its spawn again - it
+        only write the local position and patch the outgoing buffer.
+      * The report + the raw sample rows are copied to the clipboard.
 
     v7 (after the v6 SCAN): MovementUpdate's payload is an opaque Luau "buffer"
     (args: buffer, character, nil) - v6 found no Vector3 in it so nothing was ever
@@ -127,6 +140,7 @@ local S = {
   conns = {},
   keys = {},
   holdUp = false, holdDown = false,
+  gentle = true, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
 }
 
 local function setp(obj, prop, value)
@@ -292,33 +306,39 @@ local function initRig(root, hum)
   S.moverScan = 0
   scanMovers()
   S.stateAt = os.clock()
-  -- v5: halt the game's own locomotion stack (CharacterControllers.Suspend + ControllerManager)
-  S.susp = "no-ctrl"
-  local ctrlS = getControllers()
-  if ctrlS then
-    if type(ctrlS.Suspend) == "function" then
-      local okS, errS = pcall(ctrlS.Suspend, root.Parent)
-      S.susp = okS and "suspended" or ("susp-err:" .. tostring(errS))
-    else
-      S.susp = "no-Suspend()"
-    end
-    if type(ctrlS.IsSuspended) == "function" then
-      local okQ, q = pcall(ctrlS.IsSuspended, root.Parent)
-      if okQ then S.susp = S.susp .. " is=" .. tostring(q) end
-    end
-  end
+  -- v8 GENTLE: leave the game's controller and the ControllerManager running, so the
+  -- character never freeze and the game keep streaming MovementUpdate while we fly
   S.cmOff = 0
-  pcall(function()
-    local char = root.Parent
-    local cm = char and char:FindFirstChild("ControllerManager")
-    if cm then
-      for _, d in ipairs(cm:GetChildren()) do
-        if pcall(function() d.Enabled = false end) then S.cmOff += 1 end
-        pcall(function() d.Active = false end)
+  if S.gentle then
+    S.susp = "kept (v8 gentle)"
+  else
+    -- v5: halt the game's own locomotion stack (CharacterControllers.Suspend + ControllerManager)
+    S.susp = "no-ctrl"
+    local ctrlS = getControllers()
+    if ctrlS then
+      if type(ctrlS.Suspend) == "function" then
+        local okS, errS = pcall(ctrlS.Suspend, root.Parent)
+        S.susp = okS and "suspended" or ("susp-err:" .. tostring(errS))
+      else
+        S.susp = "no-Suspend()"
       end
-      if pcall(function() cm.Enabled = false end) then S.cmOff += 1 end
+      if type(ctrlS.IsSuspended) == "function" then
+        local okQ, q = pcall(ctrlS.IsSuspended, root.Parent)
+        if okQ then S.susp = S.susp .. " is=" .. tostring(q) end
+      end
     end
-  end)
+    pcall(function()
+      local char = root.Parent
+      local cm = char and char:FindFirstChild("ControllerManager")
+      if cm then
+        for _, d in ipairs(cm:GetChildren()) do
+          if pcall(function() d.Enabled = false end) then S.cmOff += 1 end
+          pcall(function() d.Active = false end)
+        end
+        if pcall(function() cm.Enabled = false end) then S.cmOff += 1 end
+      end
+    end)
+  end
 end
 
 local function pushUi(now)
@@ -337,8 +357,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v7 %s w %d fight %d sniff %d buf %d off %s pat %d",
-        S.effective, S.writes, S.fights, S.sniffCount, S.bufSeen, S.bufOffs and (tostring(#S.bufOffs) .. "@" .. tostring(S.bufOffs[1])) or "-", S.bufPatched)
+      S.diag.Text = string.format("v8 %s w %d fight %d seen %d pat %d dec %s",
+        S.effective, S.writes, S.fights, S.bufSeen, S.bufPatched, S.dec and "YES" or "no (REC first)")
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -409,6 +429,9 @@ end
 
 local function step(dt)
   dt = math.clamp(dt or 0.016, 0.001, 0.1)
+  if S.rec.on and S.recBtn then
+    S.recBtn.Text = string.format("REC ... %.1fs", math.max(0, S.rec.untilAt - os.clock()))
+  end
   if not S.on then return end
   local root, hum = getRig()
   if not root then
@@ -490,31 +513,30 @@ local function step(dt)
     end
   end
 
-  -- neutralize whatever the game uses to move the character
-  if now - S.moverScan > 0.4 then S.moverScan = now; scanMovers() end
-  disableMovers()
-  if now - S.ctrlAt > 0.05 then
-    S.ctrlAt = now
-    local ctrl = getControllers()
-    if ctrl and type(ctrl.SetMoveCommand) == "function" then
-      pcall(ctrl.SetMoveCommand, root.Parent, ZERO)
-    end
-  end
+  -- neutralize whatever the game uses to move the character (only when not gentle)
   if root.Anchored then pcall(function() root.Anchored = false end) end
-  if hum.PlatformStand ~= true then pcall(function() hum.PlatformStand = true end) end
-  if now - S.stateAt > 0.5 then
-    S.stateAt = now
-    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+  if not S.gentle then
+    if now - S.moverScan > 0.4 then S.moverScan = now; scanMovers() end
+    disableMovers()
+    if now - S.ctrlAt > 0.05 then
+      S.ctrlAt = now
+      local ctrl = getControllers()
+      if ctrl and type(ctrl.SetMoveCommand) == "function" then
+        pcall(ctrl.SetMoveCommand, root.Parent, ZERO)
+      end
+    end
+    if hum.PlatformStand ~= true then pcall(function() hum.PlatformStand = true end) end
+    if now - S.stateAt > 0.5 then
+      S.stateAt = now
+      pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+    end
+    local ctrlM = getControllers()
+    if ctrlM and type(ctrlM.SetMoveCommand) == "function" then
+      pcall(ctrlM.SetMoveCommand, root.Parent, targetVel.Magnitude > 0.3 and targetVel.Unit or ZERO)
+    end
   end
   local okO, o = pcall(function() return root:GetNetworkOwner() end)
   if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" end
-
-  -- v5: also feed the game's own controller the flight direction every tick,
-  -- so whichever path the server accepts (local physics or the controller) gets our motion
-  local ctrlM = getControllers()
-  if ctrlM and type(ctrlM.SetMoveCommand) == "function" then
-    pcall(ctrlM.SetMoveCommand, root.Parent, targetVel.Magnitude > 0.3 and targetVel.Unit or ZERO)
-  end
   S.root = root
   if mode == "VEL" then
     writeRoot(false, true)
@@ -531,7 +553,7 @@ local function onHeartbeat(dt)
     if S.effective == "CTRL3D" then return end
     if root.Anchored then pcall(function() root.Anchored = false end) end
     if S.effective == "VEL" then writeRoot(false, true) else writeRoot(true, true) end
-    if S.effective ~= "VEL" then disableMovers() end
+    if S.effective ~= "VEL" and not S.gentle then disableMovers() end
   end
 end
 
@@ -544,7 +566,7 @@ local function onStepped(t, dt)
   if root and root.Parent and S.pos then
     S.steps += 1
     writeRoot(true, true)
-    disableMovers()
+    if not S.gentle then disableMovers() end
   end
 end
 
@@ -756,6 +778,254 @@ local function bufReadTriple(b, off, wide)
   return nil
 end
 
+-- ===== v8: REC + auto-decode of the MovementUpdate buffer =====
+-- v7 learned the payload is a 16-byte buffer that holds neither an f32 nor an f64
+-- position. v8 therefore measure the format: REC captures every MovementUpdate
+-- buffer for ~5 seconds together with the real character position, then the
+-- decoder test every bit window of the buffer for the field whose value track
+-- x, y and z (linear fit). If all three are found the fields are kept in S.dec
+-- and every MovementUpdate the game send while flying get the flight position
+-- written into them.
+local REC_TIME = 5.5
+local REC_WIDTHS = { 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24 }
+
+local function bytesOfBuf(b)
+  if type(b) ~= "buffer" then return nil end
+  local n = bufLen(b)
+  if n <= 0 then return nil end
+  local ok, t = pcall(function()
+    local tb = {}
+    for i = 0, n - 1 do tb[i + 1] = buffer.readu8(b, i) end
+    return tb
+  end)
+  if ok and type(t) == "table" then return t, n end
+  return nil
+end
+
+local function rowsHex(tb)
+  local t = {}
+  for i = 1, #tb do t[i] = string.format("%02x", tb[i]) end
+  return table.concat(t)
+end
+
+-- read / write bits [o, o+w) of a byte array (LSB-first inside every byte)
+local function getBits(tb, o, w)
+  local v = 0
+  for i = 0, w - 1 do
+    local k = o + i
+    local byte = tb[math.floor(k / 8) + 1] or 0
+    if math.floor(byte / 2 ^ (k % 8)) % 2 == 1 then v += 2 ^ i end
+  end
+  return v
+end
+
+local function setBits(tb, o, w, v)
+  for i = 0, w - 1 do
+    local k = o + i
+    local idx = math.floor(k / 8) + 1
+    local m = 2 ^ (k % 8)
+    local byte = tb[idx] or 0
+    local has = math.floor(byte / m) % 2 == 1
+    local want = math.floor(v / 2 ^ i) % 2 == 1
+    if has ~= want then
+      if want then tb[idx] = byte + m else tb[idx] = byte - m end
+    end
+  end
+end
+
+-- search every bit window for the field that track x, y, z (|r| >= 0.93)
+local function analyzeRec(rows)
+  local n = #rows
+  if n < 8 then return nil, "too few samples (" .. n .. ")" end
+  local nb = #rows[1].bytes
+  if nb <= 0 or nb > 256 then return nil, "bad buffer length " .. tostring(nb) end
+  local coords = { "x", "y", "z" }
+  local cm, cv = {}, {}
+  for c = 1, 3 do
+    local s, s2 = 0, 0
+    for i = 1, n do local v = rows[i][coords[c]]; s += v; s2 += v * v end
+    cm[c] = s / n
+    cv[c] = s2 / n - cm[c] * cm[c]
+    if cv[c] < 1e-4 then cv[c] = 1e-4 end
+  end
+  local nbits = nb * 8
+  local bits = {}
+  for i = 1, n do
+    local tb = rows[i].bytes
+    local bi = {}
+    for k = 0, nbits - 1 do
+      local byte = tb[math.floor(k / 8) + 1] or 0
+      bi[k] = math.floor(byte / 2 ^ (k % 8)) % 2
+    end
+    bits[i] = bi
+  end
+  local found = {}
+  for wi = 1, #REC_WIDTHS do
+    local w = REC_WIDTHS[wi]
+    for o = 0, nbits - w do
+      local s, s2 = 0, 0
+      local vals = {}
+      for i = 1, n do
+        local bi = bits[i]
+        local v = 0
+        for b = 0, w - 1 do
+          if bi[o + b] == 1 then v += 2 ^ b end
+        end
+        vals[i] = v
+        s += v
+        s2 += v * v
+      end
+      local mv = s / n
+      local vv = s2 / n - mv * mv
+      if vv > 1e-6 then
+        for c = 1, 3 do
+          local sc = 0
+          for i = 1, n do sc += (vals[i] - mv) * (rows[i][coords[c]] - cm[c]) end
+          sc = sc / n
+          local r = sc / math.sqrt(vv * cv[c])
+          if math.abs(r) >= 0.93 then
+            local a = sc / cv[c]
+            local b0 = mv - a * cm[c]
+            local err = 0
+            if math.abs(a) > 1e-9 then
+              for i = 1, n do err += math.abs((vals[i] - b0) / a - rows[i][coords[c]]) end
+              err = err / n
+            else
+              err = 999
+            end
+            found[#found + 1] = { o = o, w = w, c = c, r = r, a = a, b = b0, err = err, vmax = 2 ^ w - 1 }
+          end
+        end
+      end
+    end
+  end
+  table.sort(found, function(p, q) return math.abs(p.r) > math.abs(q.r) end)
+  return found, nil
+end
+
+local function finishRec()
+  S.rec.on = false
+  local rows = S.rec.rows
+  local lines = {}
+  local function add(s) lines[#lines + 1] = tostring(s) end
+  add("=== ILLEGAL FLY v8 REC ===")
+  local n = #rows
+  local nb = (n > 0 and #rows[1].bytes) or 0
+  local span = 0
+  if n >= 2 then span = rows[n].t - rows[1].t end
+  add(string.format("samples=%d bytes=%d span=%.2fs", n, nb, span))
+  local changed, distinct = {}, {}
+  local nd = 0
+  for i = 1, n do
+    if not distinct[rows[i].hex] then distinct[rows[i].hex] = true; nd += 1 end
+    if i > 1 then
+      local a, b = rows[i - 1].bytes, rows[i].bytes
+      for k = 1, math.min(#a, #b) do
+        if a[k] ~= b[k] then changed[k - 1] = true end
+      end
+    end
+  end
+  local chg = {}
+  for k = 0, 48 do if changed[k] then chg[#chg + 1] = tostring(k) end end
+  add("distinct=" .. nd .. " changedBytes=" .. (#chg > 0 and table.concat(chg, ",") or "none"))
+  local coords = { "x", "y", "z" }
+  local found, ferr = analyzeRec(rows)
+  local picks = {}
+  if found then
+    add("top fields (bits, width, coord, r, a=studs/unit, b, err studs):")
+    for i = 1, math.min(#found, 18) do
+      local f = found[i]
+      add(string.format("  bits[%d..%d) w=%d %s r=%+.4f a=%.5f b=%.2f err=%.3f",
+        f.o, f.o + f.w, f.w, coords[f.c], f.r, f.a, f.b, f.err))
+    end
+    local byc = { {}, {}, {} }
+    for i = 1, #found do
+      local f = found[i]
+      if math.abs(f.r) >= 0.99 then byc[f.c][#byc[f.c] + 1] = f end
+    end
+    for c = 1, 3 do
+      local cand = byc[c]
+      if #cand > 0 then
+        local minErr = cand[1].err
+        for i = 2, #cand do if cand[i].err < minErr then minErr = cand[i].err end end
+        local near = {}
+        for i = 1, #cand do
+          if cand[i].err <= minErr + 0.02 then near[#near + 1] = cand[i] end
+        end
+        -- widest field first: a field that hold the whole value beat a truncated one
+        table.sort(near, function(p, q) return p.w > q.w end)
+        for i = 1, #near do
+          local f = near[i]
+          local overlaps = false
+          for c2 = 1, 3 do
+            local p = picks[c2]
+            if p and not (f.o + f.w <= p.o or p.o + p.w <= f.o) then overlaps = true end
+          end
+          if not overlaps then picks[c] = f; break end
+        end
+      end
+    end
+  else
+    add("analyze: " .. tostring(ferr))
+  end
+  if picks[1] and picks[2] and picks[3] then
+    S.dec = { picks[1], picks[2], picks[3] }
+    add(string.format("DECODED: x=bits[%d w%d] y=bits[%d w%d] z=bits[%d w%d]  -> PATCH READY",
+      picks[1].o, picks[1].w, picks[2].o, picks[2].w, picks[3].o, picks[3].w))
+    S.recMsg = "DECODED - press F to fly"
+  else
+    S.dec = nil
+    add("DECODED: no (" .. (picks[1] and "x ok" or "x -") .. " " .. (picks[2] and "y ok" or "y -") .. " " .. (picks[3] and "z ok" or "z -") .. ") -> paste this REC dump here")
+    S.recMsg = "not decoded - paste clipboard"
+  end
+  add("rows: hex|x,y,z")
+  for i = 1, math.min(n, 220) do
+    local r = rows[i]
+    add(string.format("%s|%.2f,%.2f,%.2f", r.hex, r.x, r.y, r.z))
+  end
+  local text = table.concat(lines, "\n")
+  print(text)
+  pcall(function() if type(setclipboard) == "function" then setclipboard(text) end end)
+  pcall(function() if type(writefile) == "function" then writefile("illegal-fly-rec.txt", text) end end)
+  if S.recBtn then S.recBtn.Text = "REC 5s (walk)" end
+  if S.status then S.status.Text = "REC done: " .. tostring(S.recMsg) end
+  return text
+end
+
+local function startRec()
+  S.rec.on = true
+  S.rec.rows = {}
+  S.rec.t0 = os.clock()
+  S.rec.untilAt = S.rec.t0 + REC_TIME
+  if S.recBtn then S.recBtn.Text = "REC ... 5.5s" end
+  if S.status then S.status.Text = "REC: walk + jump once (FLY must be off)" end
+end
+
+-- write the flight position into the outgoing buffer using the decoded fields
+local function patchBuf(b, pos)
+  if not S.dec then return nil end
+  local tb = bytesOfBuf(b)
+  if not tb then return nil end
+  local ok = pcall(function()
+    for i = 1, 3 do
+      local f = S.dec[i]
+      local coord = (f.c == 1 and pos.X) or (f.c == 2 and pos.Y) or pos.Z
+      local val = math.floor(f.a * coord + f.b + 0.5)
+      if val < 0 then val = 0 end
+      if val > f.vmax then val = f.vmax end
+      setBits(tb, f.o, f.w, val)
+    end
+  end)
+  if not ok then return nil end
+  local okN, nb = pcall(function()
+    local nbuf = buffer.create(#tb)
+    for i = 1, #tb do buffer.writeu8(nbuf, i - 1, tb[i]) end
+    return nbuf
+  end)
+  if okN and nb then return nb end
+  return nil
+end
+
 local function capturePacket(nm, ...)
   local packed = table.pack(...)
   S.sniffCount += 1
@@ -776,15 +1046,38 @@ local function capturePacket(nm, ...)
   S.lastN = packed.n
   S.lastPos = capPos
   S.lastVel = capVel
-  -- v7: MovementUpdate's payload is a raw buffer - find our position in it and,
-  -- while flying, patch the flight position into it before the game fires it
+  -- v8: end the REC window even if the game stop sending
+  if S.rec.on and os.clock() >= S.rec.untilAt then pcall(finishRec) end
+  -- v7/v8: MovementUpdate's payload is a raw buffer
   if nm == "MovementUpdate" and packed.n >= 1 then
     local b = packed[1]
     if typ(b) == "buffer" then
       S.bufSeen += 1
       S.bufLen = bufLen(b)
+      -- v8 REC: store this buffer together with the real character position
+      if S.rec.on and #S.rec.rows < 400 then
+        local tb = bytesOfBuf(b)
+        if tb and capPos then
+          S.rec.rows[#S.rec.rows + 1] = {
+            bytes = tb, hex = rowsHex(tb),
+            x = capPos.X, y = capPos.Y, z = capPos.Z,
+            t = os.clock(),
+          }
+        end
+      end
+      -- v8 FLY: rewrite the outgoing buffer with our flight position
+      if S.dec and S.on and S.pos then
+        local nb = patchBuf(b, S.pos)
+        if nb then
+          S.bufPatched += 1
+          local out = { n = packed.n }
+          out[1] = nb
+          for i = 2, packed.n do out[i] = packed[i] end
+          return out
+        end
+      end
       if not S.bufHex then S.bufHex = bufHex(b, 110) end
-      if (not S.bufOffs) and capPos then
+      if (not S.bufOffs) and (not S.dec) and capPos then
         S.bufPk += 1
         if S.bufPk % 5 == 1 then
           local offs, info = bufFindPos32(b, capPos, 3, 6)
@@ -802,7 +1095,7 @@ local function capturePacket(nm, ...)
           end
         end
       end
-      if S.bufOffs and S.on and S.pos and S.bufPatchOn and S.effective ~= "CTRL3D" then
+      if S.bufOffs and (not S.dec) and S.on and S.pos and S.bufPatchOn and S.effective ~= "CTRL3D" then
         local done = bufPatch(b, S.bufOffs, S.pos, S.bufWide)
         S.bufLast = done
         if done > 0 then S.bufPatched += 1 end
@@ -964,7 +1257,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v7 SCAN ===")
+  add("=== ILLEGAL FLY v8 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -1057,6 +1350,9 @@ local function doScan()
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
+    add("DEC " .. (S.dec and string.format("x=bits[%d..%d) y=bits[%d..%d) z=bits[%d..%d) a=%.5f,%.5f,%.5f",
+      S.dec[1].o, S.dec[1].o + S.dec[1].w, S.dec[2].o, S.dec[2].o + S.dec[2].w, S.dec[3].o, S.dec[3].o + S.dec[3].w,
+      S.dec[1].a, S.dec[2].a, S.dec[3].a) or "none (press REC 5s with FLY off, then paste the clipboard)") .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
     for i = 1, #S.samples do
       local sm = S.samples[i]
       add("  sample " .. i .. " " .. tostring(sm.nm) .. " n=" .. tostring(sm.n) .. " capPos=" .. (sm.pos and tostring(sm.pos) or "nil") .. " capVel=" .. (sm.vel and tostring(sm.vel) or "nil"))
@@ -1198,7 +1494,7 @@ local function buildUi()
   f.BackgroundTransparency = 0.08
   f.BorderSizePixel = 0
   f.Position = UDim2.new(0, 8, 0, 400)
-  f.Size = UDim2.new(0, 236, 0, 404)
+  f.Size = UDim2.new(0, 236, 0, 444)
   f.Active = true
   f.Parent = g
   local fc = Instance.new("UICorner")
@@ -1210,7 +1506,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v7"
+  title.Text = "ILLEGAL FLY  v8"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -1352,13 +1648,26 @@ local function buildUi()
   end)
   S.sendBtn = sendBtn
 
+  local recBtn = mkBtn(f, "REC 5s (walk, FLY off)", 8, 348, 150, 30, 11)
+  recBtn.MouseButton1Click:Connect(function()
+    if S.rec.on then pcall(finishRec) else pcall(startRec) end
+  end)
+  S.recBtn = recBtn
+  local decBtn = mkBtn(f, "CLEAR DEC", 164, 348, 64, 30, 10)
+  decBtn.MouseButton1Click:Connect(function()
+    S.dec = nil
+    S.bufOffs = nil
+    S.recMsg = nil
+    if S.status then S.status.Text = "decoder cleared" end
+  end)
+
   local diag = Instance.new("TextLabel")
   diag.BackgroundTransparency = 1
   diag.TextColor3 = COL_DIM
   diag.Font = Enum.Font.Gotham
   diag.TextSize = 10
   diag.Text = "off - press F or FLY"
-  diag.Position = UDim2.new(0, 8, 0, 348)
+  diag.Position = UDim2.new(0, 8, 0, 386)
   diag.Size = UDim2.new(0, 222, 0, 50)
   diag.TextWrapped = true
   diag.TextXAlignment = Enum.TextXAlignment.Left
@@ -1366,6 +1675,9 @@ local function buildUi()
   S.diag = diag
 
   refreshUi = function()
+    if S.recBtn then
+      S.recBtn.BackgroundColor3 = S.rec.on and COL_WARN or COL_OFF
+    end
     if S.flyBtn then
       S.flyBtn.Text = S.on and "FLY: ON  [F]" or "FLY: OFF  [F]"
       S.flyBtn.BackgroundColor3 = S.on and COL_ON or COL_OFF
