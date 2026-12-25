@@ -263,6 +263,7 @@ end
 -- Simple field movement. Only target the opposing goal when team identity is known.
 local controllers, moveChar = nil, nil
 local lastMove = 0
+local jukeUntil, jukeDirection = 0, nil
 local feintStart, nextFeint, feintSide = 0, 0, 1
 local renderMoveConnection, simulationMoveConnection
 
@@ -488,7 +489,7 @@ local function tryDefensiveKick()
 	if ok then
 		shotHeld = true
 		lastDefensiveKick = os.clock()
-		task.delay(0.8, function() if not chargingShot then releaseMouse() end end)
+		task.delay(0.45, function() if not chargingShot then releaseMouse() end end)
 	end
 	return ok
 end
@@ -585,6 +586,7 @@ local function playTick()
 	if holder and holder ~= player and not enemyHas and not teammateHas then
 		stopMoving(); playButton.Text = "Auto: unknown ball owner"; return
 	end
+	if shotHeld and not chargingShot and (not enemyHas or opponentDodging(holder)) then releaseMouse() end
 	local goalVector = flat(goal - root.Position)
 	local forward = goalVector.Magnitude > 0.01 and goalVector.Unit or Vector3.new(0, 0, -1)
 	local target, mode
@@ -617,7 +619,7 @@ local function playTick()
 			local facing = flat(root.CFrame.LookVector)
 			local closeAndFacing = toward.Magnitude <= 4 and toward.Magnitude > 0.01
 				and facing.Magnitude > 0.01 and facing.Unit:Dot(toward.Unit) > 0.75
-			nextDefensiveChoice = os.clock() + 1.25
+			nextDefensiveChoice = os.clock() + 0.75
 			if closeAndFacing and math.random() < 0.25 then
 				if not tryDefensiveKick() then mode = "DEFEND: NO KICK" end
 			else
@@ -626,6 +628,38 @@ local function playTick()
 		end
 	end
 	playButton.Text = "Auto: " .. mode
+	if carrying and not chargingShot then
+		local now, serverNow = os.clock(), workspace:GetServerTimeNow()
+		if now >= jukeUntil then
+			jukeDirection = nil
+			local motion = flat(root.AssemblyLinearVelocity)
+			local forwardDir = motion.Magnitude > 2 and motion.Unit or forward
+			for other, attack in pairs(attacks) do
+				local enemyRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+				if enemyRoot and isOpponent(other) and attack.kind == "kick" and attack.releasedAt
+					and serverNow - attack.releasedAt < 0.35 then
+					local offset = flat(enemyRoot.Position - root.Position)
+					if offset.Magnitude > 0.1 and offset.Magnitude < 12 and forwardDir:Dot(offset.Unit) < -0.15 then
+						local side = Vector3.new(-forwardDir.Z, 0, forwardDir.X)
+						if side:Dot(offset) > 0 then side = -side end
+						local combined = forwardDir + side * 0.85
+						if combined.Magnitude > 0.01 then
+							jukeDirection, jukeUntil = combined.Unit, now + 0.3
+						end
+						break
+					end
+				end
+			end
+		end
+		if jukeDirection and now < jukeUntil then
+			local ok = pcall(controllers.SetMoveCommand, character, jukeDirection)
+			if ok then moveChar, ownedMove = character, jukeDirection; autoSprint(true) end
+			playButton.Text = "Auto: JUKE"
+			return
+		end
+	else
+		jukeUntil, jukeDirection = 0, nil
+	end
 	if not chargingShot then
 		local nowServer = workspace:GetServerTimeNow()
 		for other, attack in pairs(attacks) do
@@ -658,7 +692,7 @@ local function playTick()
 		return
 	end
 	local delta = flat(target - root.Position)
-	local stopDistance = teammateHas and 4 or (carrying and 8 or 3)
+	local stopDistance = teammateHas and 4 or (carrying and 8 or ((shotHeld and enemyHas) and 1.2 or 3))
 	if delta.Magnitude <= stopDistance then stopMoving(); return end
 
 	-- Feint briefly, then cut away when carrying near a defender.
