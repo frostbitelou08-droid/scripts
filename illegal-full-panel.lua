@@ -460,7 +460,7 @@ local function tryTackle()
 	return true
 end
 
-local lastDefensiveKick = 0
+local lastDefensiveKick, nextDefensiveChoice = 0, 0
 local function tryDefensiveKick()
 	if chargingShot or shotHeld or os.clock() - lastDefensiveKick < 1.4 or os.clock() - lastDodge < 0.65 then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
@@ -478,7 +478,7 @@ local function tryDefensiveKick()
 	if ok then
 		shotHeld = true
 		lastDefensiveKick = os.clock()
-		task.delay(0.25, function() if not chargingShot then releaseMouse() end end)
+		task.delay(0.55, function() if not chargingShot then releaseMouse() end end)
 	end
 	return ok
 end
@@ -601,11 +601,15 @@ local function playTick()
 		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
 		if enemyHas and opponentDodging(holder) then
 			mode = "WAIT: OPPONENT DODGE"
-		elseif enemyHas and flat(ball - root.Position).Magnitude <= 7 then
+			if shotHeld and not chargingShot then releaseMouse() end
+		elseif enemyHas and flat(ball - root.Position).Magnitude <= 7 and os.clock() >= nextDefensiveChoice then
 			local toward = flat(ball - root.Position)
 			local facing = flat(root.CFrame.LookVector)
-			if toward.Magnitude <= 4 and toward.Magnitude > 0.01 and facing.Magnitude > 0.01 and facing.Unit:Dot(toward.Unit) > 0.75 then
-				tryDefensiveKick()
+			local closeAndFacing = toward.Magnitude <= 4 and toward.Magnitude > 0.01
+				and facing.Magnitude > 0.01 and facing.Unit:Dot(toward.Unit) > 0.75
+			nextDefensiveChoice = os.clock() + 1.25
+			if closeAndFacing and math.random() < 0.25 then
+				if not tryDefensiveKick() then mode = "DEFEND: NO KICK" end
 			else
 				if not tryTackle() then mode = "DEFEND: NO TACKLE" end
 			end
