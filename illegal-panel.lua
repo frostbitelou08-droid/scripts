@@ -11,7 +11,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 130)
+panel.Size = UDim2.fromOffset(220, 182)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -31,7 +31,8 @@ local function makeButton(text, y)
 end
 
 local staminaButton = makeButton("Stamina: OFF", 8)
-local stopButton = makeButton("UNEXECUTE [H]", 68)
+local dodgeButton = makeButton("Auto Dodge: OFF", 60)
+local stopButton = makeButton("UNEXECUTE [H]", 112)
 local keyConnection
 local alive, enabled, sprint = true, false, nil
 local sourceName = "FrostPanel_Stamina"
@@ -56,10 +57,179 @@ local function setStamina(on)
 	return ok and result ~= false
 end
 
+-- Close-range opponent attack detection, based on the game's replicated Ball events.
+local RunService = game:GetService("RunService")
+local dodgeEnabled, dodge, controls, slide, teams, attackConnection = false, nil, nil, nil, nil, nil
+local attackEvents, attacks = {}, {}
+local lastDodge = 0
+
+local function getModule(path)
+	local node = RS
+	for part in string.gmatch(path, "[^.]+") do
+		node = node and node:FindFirstChild(part)
+	end
+	if not node or not node:IsA("ModuleScript") then return nil end
+	local ok, result = pcall(require, node)
+	return ok and type(result) == "table" and result or nil
+end
+
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function isOpponent(other)
+	if not other or other == player then return false end
+	if teams and type(teams.GetActorTeamName) == "function" then
+		local ok1, mine = pcall(teams.GetActorTeamName, player)
+		local ok2, theirs = pcall(teams.GetActorTeamName, other)
+		if ok1 and ok2 and mine and theirs then return mine ~= theirs end
+	end
+	if player.Team and other.Team then return player.Team ~= other.Team end
+	return false -- Do not trigger when teams cannot be identified.
+end
+
+local function connectAttacks()
+	local remotes = RS:FindFirstChild("Remotes")
+	local folder = remotes and remotes:FindFirstChild("Ball")
+	if not folder then return false end
+	for _, remote in ipairs(folder:GetChildren()) do
+		if remote.Name ~= "State" and (remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent")) then
+			local connection = remote.OnClientEvent:Connect(function(kind, userId, ...)
+				if not dodgeEnabled or type(userId) ~= "number" then return end
+				local other = Players:GetPlayerByUserId(userId)
+				if not isOpponent(other) then return end
+				if kind == "KickChargeCanceled" then
+					attacks[other] = nil
+					return
+				end
+				if kind ~= "TackleStarted" and kind ~= "KickChargeStarted"
+					and kind ~= "KickChargeUpdated" and kind ~= "KickReleased" then return end
+				local now = workspace:GetServerTimeNow()
+				local entry = attacks[other] or {}
+				if kind == "TackleStarted" or kind == "KickChargeStarted" then entry = {} end
+				entry.kind = kind == "TackleStarted" and "slide" or "kick"
+				entry.seen = now
+				entry.started = now
+				entry.direction = nil
+				for i = 1, select("#", ...) do
+					local value = select(i, ...)
+					if typeof(value) == "Vector3" and value.Magnitude > 0.95 and value.Magnitude < 1.05 then
+						local direction = flat(value)
+						if direction.Magnitude > 0.01 then entry.direction = direction.Unit end
+					elseif kind == "TackleStarted" and type(value) == "number" and math.abs(value - now) < 3 then
+						entry.started = value
+					end
+				end
+				attacks[other] = entry
+			end)
+			table.insert(attackEvents, connection)
+		end
+	end
+	return #attackEvents > 0
+end
+
+local function getDodgeModules()
+	dodge = dodge or getModule("Client.Gameplay.Actions.Dodge")
+	controls = controls or getModule("Modules.Gameplay.Controls")
+	slide = slide or getModule("Modules.Actions.SlideTackle")
+	teams = teams or getModule("Client.Gameplay.ActorTeams")
+	if not (dodge and controls and slide and teams) then return false end
+	if type(dodge.HandleInputBegan) ~= "function" or type(controls.CreateInput) ~= "function"
+		or type(controls.IsAvailable) ~= "function" then return false end
+	if #attackEvents == 0 and not connectAttacks() then return false end
+	return true
+end
+
+local function dodgeTick()
+	if not dodgeEnabled or os.clock() - lastDodge < 0.4 then return end
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid or humanoid.Health <= 0 then return end
+	if type(dodge.IsDribbling) == "function" then
+		local ok, active = pcall(dodge.IsDribbling)
+		if ok and active then return end
+	end
+	local now = workspace:GetServerTimeNow()
+	for other, attack in pairs(attacks) do
+		local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+		if not otherRoot or not isOpponent(other) or now - attack.seen > 1.0 then
+			attacks[other] = nil
+		else
+			local offset = flat(root.Position - otherRoot.Position)
+			local distance = offset.Magnitude
+			local direction = attack.direction or flat(otherRoot.CFrame.LookVector)
+			if direction.Magnitude > 0.01 then direction = direction.Unit end
+			local facing = distance > 0.01 and direction:Dot(offset.Unit) or 1
+			local danger = false
+			if attack.kind == "kick" then
+				-- Deliberately conservative: do not react to faraway kickers.
+				danger = distance <= 6 and facing >= 0.75
+			elseif attack.kind == "slide" and distance <= 9 and facing >= 0.6 then
+				local age = math.max(0, now - attack.started)
+				local constants = slide.Constants
+				if type(constants) == "table" and type(slide.GetTravel) == "function" then
+					local start = constants.HitboxDelaySeconds
+					local span = constants.HitboxSeconds
+					if type(start) == "number" and type(span) == "number" and age <= start + span + 0.06 then
+						local future = math.max(age, start)
+						if future - age <= 0.20 then
+							local ok1, currentTravel = pcall(slide.GetTravel, age)
+							local ok2, futureTravel = pcall(slide.GetTravel, future)
+							if ok1 and ok2 and type(currentTravel) == "number" and type(futureTravel) == "number" then
+								local advance = math.max(0, futureTravel - currentTravel)
+								local predictedOther = flat(otherRoot.Position) + direction * advance
+								local predictedMine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (future - age)
+								danger = (predictedMine - predictedOther).Magnitude <= 4.5
+							end
+						end
+					end
+				end
+			end
+			if danger and not attack.fired then
+				local ok, available = pcall(controls.IsAvailable, "Dribble")
+				if ok and available then
+					local made, input = pcall(controls.CreateInput, "Dribble")
+					if made and input then
+						if type(input) == "table" and input.UserInputState == nil then
+							pcall(function() input.UserInputState = Enum.UserInputState.Begin end)
+						end
+						local fired = pcall(dodge.HandleInputBegan, input, false)
+						if fired then
+							lastDodge = os.clock()
+							attack.fired = true
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+dodgeButton.Activated:Connect(function()
+	if dodgeEnabled then
+		dodgeEnabled = false
+		table.clear(attacks)
+		dodgeButton.Text = "Auto Dodge: OFF"
+	elseif getDodgeModules() then
+		dodgeEnabled = true
+		dodgeButton.Text = "Auto Dodge: ON"
+	else
+		dodgeButton.Text = "Auto Dodge: unavailable"
+	end
+end)
+attackConnection = RunService.Heartbeat:Connect(function()
+	if alive and dodgeEnabled then pcall(dodgeTick) end
+end)
+
 local function stop()
 	if not alive then return end
 	alive = false
 	enabled = false
+	dodgeEnabled = false
+	if attackConnection then attackConnection:Disconnect() end
+	for _, connection in ipairs(attackEvents) do connection:Disconnect() end
+	table.clear(attacks)
 	if sprint then pcall(sprint.SetUnlimitedStamina, sourceName, false) end
 	if keyConnection then keyConnection:Disconnect() end
 	if env.IllegalPanelStop == stop then env.IllegalPanelStop = nil end
