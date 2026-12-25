@@ -12,7 +12,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 182)
+panel.Size = UDim2.fromOffset(220, 238)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -40,7 +40,16 @@ playButton.TextSize = 16
 playButton.Text = "Auto Play: starting"
 playButton.Parent = panel
 local goalButton = makeButton("Goal: AUTO", 60)
-local stopButton = makeButton("UNEXECUTE [H]", 112)
+local traceLabel = Instance.new("TextLabel")
+traceLabel.Size = UDim2.new(1, -16, 0, 52)
+traceLabel.Position = UDim2.fromOffset(8, 110)
+traceLabel.BackgroundTransparency = 1
+traceLabel.TextColor3 = Color3.new(1, 1, 1)
+traceLabel.TextSize = 13
+traceLabel.TextWrapped = true
+traceLabel.Text = "Dribble trace: waiting"
+traceLabel.Parent = panel
+local stopButton = makeButton("UNEXECUTE [H]", 168)
 local invertGoal = false
 goalButton.Activated:Connect(function()
 	invertGoal = not invertGoal
@@ -76,6 +85,8 @@ local playing = false
 local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
 local attackEvents, attacks, passCharges = {}, {}, {}
 local lastDodge = 0
+local traceAttemptAt, traceAttemptText, traceWasActive = -100, "", false
+local tracePickupAt = nil
 local pickupGuardUntil, lastPickupServerTime, previousBallOwner = 0, 0, nil
 local prepareForSlideDodge
 
@@ -400,6 +411,10 @@ local function dodgeTick()
 						if type(input) == "table" and input.UserInputState == nil then
 							pcall(function() input.UserInputState = Enum.UserInputState.Begin end)
 						end
+						traceAttemptAt = os.clock()
+						local pickupAge = tracePickupAt and string.format("%.2f", traceAttemptAt - tracePickupAt) or "?"
+						traceAttemptText = string.format("%s | %s | %.1f studs | pickup %ss", tostring(attack.kind), other.Name, distance, pickupAge)
+						traceLabel.Text = "Script requested: " .. traceAttemptText
 						local fired = pcall(dodge.HandleInputBegan, input, false)
 						if fired then
 							lastDodge = os.clock()
@@ -1207,6 +1222,7 @@ attackConnection = RunService.Heartbeat:Connect(function()
 			if ok then
 				if owner == player.UserId and previousBallOwner ~= player.UserId then
 					pickupGuardUntil = os.clock() + 0.15
+					tracePickupAt = os.clock()
 					lastPickupServerTime = workspace:GetServerTimeNow()
 				end
 				previousBallOwner = owner
@@ -1214,6 +1230,19 @@ attackConnection = RunService.Heartbeat:Connect(function()
 		end
 	end
 	if alive and (dodgeEnabled or playing) and dodge and controls and slide and teams then pcall(dodgeTick) end
+	if alive and dodge and type(dodge.IsDribbling) == "function" then
+		local ok, active = pcall(dodge.IsDribbling)
+		if ok then
+			if active and not traceWasActive then
+				if os.clock() - traceAttemptAt <= 0.6 then
+					traceLabel.Text = "Dribble after script request: " .. traceAttemptText
+				else
+					traceLabel.Text = "Dribble: no script request in last 0.6s"
+				end
+			end
+			traceWasActive = active == true
+		end
+	end
 	if alive and playing then
 		local ok, err = pcall(playTick)
 		if not ok then
