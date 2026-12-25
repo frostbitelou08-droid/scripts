@@ -440,8 +440,8 @@ local function makeInput(action)
 	return nil
 end
 
-local function fireDodge()
-	if not dodge or type(dodge.HandleInputBegan) ~= "function" or os.clock() - lastDodge < 0.4 then return end
+local function fireDodge(onPickup)
+	if not dodge or type(dodge.HandleInputBegan) ~= "function" or (not onPickup and os.clock() - lastDodge < 0.4) then return end
 	local input = makeInput("Dribble")
 	if not input then return end
 	if type(input) == "table" and input.UserInputState == nil then
@@ -609,11 +609,6 @@ local function playTick()
 	if not known then stopMoving(); playButton.Text = "Auto: waiting for ball"; return end
 	local holder = owner and Players:GetPlayerByUserId(owner)
 	local carrying = owner == player.UserId
-	if carrying and not hadPossession then
-		if not dodge or not controls then getDodgeModules() end
-		if dodge and controls then fireDodge() end
-	end
-	hadPossession = carrying
 	local enemyHas = holder and isOpponent(holder)
 	local teammateHas = false
 	if holder and holder ~= player and teams and type(teams.GetActorTeamName) == "function" then
@@ -891,6 +886,17 @@ if RunService.PreSimulation then
 	simulationMoveConnection = RunService.PreSimulation:Connect(reapplyMove)
 end
 attackConnection = RunService.Heartbeat:Connect(function()
+	if alive and playing then
+		if not renderer then renderer = getModule("Client.Gameplay.Ball.Renderer") end
+		if renderer and type(renderer.GetOwnedUserId) == "function" then
+			local ok, owner = pcall(renderer.GetOwnedUserId)
+			if ok then
+				local carrying = owner == player.UserId
+				if carrying and not hadPossession and dodge and controls then fireDodge(true) end
+				hadPossession = carrying
+			end
+		end
+	end
 	if alive and (dodgeEnabled or playing) and dodge and controls and slide and teams then pcall(dodgeTick) end
 	if alive and playing then
 		local ok, err = pcall(playTick)
