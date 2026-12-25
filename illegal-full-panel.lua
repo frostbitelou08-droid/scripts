@@ -257,11 +257,26 @@ local renderMoveConnection, simulationMoveConnection
 
 local ownedMove
 local vimOk, vim = pcall(game.GetService, game, "VirtualInputManager")
-local sprintHeld = false
+local sprintHeld, sprintMethod = false, nil
 local function autoSprint(on)
-	if on == sprintHeld or not vimOk or not vim then return end
-	local ok = pcall(function() vim:SendKeyEvent(on, Enum.KeyCode.LeftShift, false, game) end)
-	if ok then sprintHeld = on end
+	if on == sprintHeld then return end
+	local ok = false
+	if on then
+		if type(keypress) == "function" and type(keyrelease) == "function" then
+			ok = pcall(keypress, 0x10)
+			if ok then sprintMethod = "executor" end
+		elseif vimOk and vim then
+			ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.LeftShift, false, game) end)
+			if ok then sprintMethod = "virtual" end
+		end
+	else
+		if sprintMethod == "executor" then ok = pcall(keyrelease, 0x10)
+		elseif sprintMethod == "virtual" and vimOk and vim then
+			ok = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.LeftShift, false, game) end)
+		end
+		sprintMethod = nil
+	end
+	if ok or not on then sprintHeld = on end
 end
 local function stopMoving()
 	autoSprint(false)
@@ -314,9 +329,19 @@ end
 local renderer, shootClient, tackleInput
 local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
+local mouseHeld, mouseMethod = false, nil
+local function releaseMouse()
+	if not mouseHeld then return end
+	if mouseMethod == "executor" then pcall(mouserelease, 1)
+	elseif mouseMethod == "virtual" and vimOk and vim then
+		pcall(function() vim:SendMouseButtonEvent(0, 0, 0, false, game, 0) end)
+	end
+	mouseHeld, mouseMethod = false, nil
+end
 local cameraConnection
 
 local function finishShotVisual()
+	releaseMouse()
 	chargingShot = false
 	local cam = workspace.CurrentCamera
 	if cam and shotCameraFov then cam.FieldOfView = shotCameraFov end
@@ -381,17 +406,18 @@ end
 
 local function tryShot(goal)
 	if chargingShot or os.clock() < nextShot then return false end
-	if not shootClient then shootClient = getModule("Client.Gameplay.Actions.Shoot") end
-	if not shootClient or type(shootClient.HandleInputBegan) ~= "function"
-		or type(shootClient.HandleInputEnded) ~= "function" then return false end
-	local input = makeInput("Shoot")
-	if not input then return false end
-	if type(input) == "table" then pcall(function() input.UserInputState = Enum.UserInputState.Begin end) end
-	local ok, result = pcall(shootClient.HandleInputBegan, input, false)
-	if not ok or result == false then return false end
+	local pressed = false
+	if type(mousepress) == "function" and type(mouserelease) == "function" then
+		pressed = pcall(mousepress, 1)
+		if pressed then mouseMethod = "executor" end
+	elseif vimOk and vim then
+		pressed = pcall(function() vim:SendMouseButtonEvent(0, 0, 0, true, game, 0) end)
+		if pressed then mouseMethod = "virtual" end
+	end
+	if not pressed then return false end
+	mouseHeld = true
 	shotToken += 1
 	local token = shotToken
-	shotInput = input
 	chargingShot = true
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
@@ -406,9 +432,7 @@ local function tryShot(goal)
 				currentCam.CFrame = CFrame.lookAt(eye, currentGoal)
 			end
 		end
-		if type(shotInput) == "table" then pcall(function() shotInput.UserInputState = Enum.UserInputState.End end) end
-		pcall(shootClient.HandleInputEnded, shotInput, false)
-		shotInput = nil
+		releaseMouse()
 		nextShot = os.clock() + 1.5
 		finishShotVisual()
 	end)
