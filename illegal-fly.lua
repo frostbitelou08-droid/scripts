@@ -206,7 +206,7 @@ local S = {
   smooth = 12,
   look = false,
   auto = true,
-  hover = 2.5,
+  hover = 4.5,
   groundY = nil, ballRange = 220, ballDist = nil,
   mode = "AUTO",
   effective = "CFRAME",
@@ -583,7 +583,7 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v15 %s w %d fight %d gap %.1f net %.0f corr %d srv %d pat %d %s",
+      S.diag.Text = string.format("v16 %s w %d fight %d gap %.1f net %.0f corr %d srv %d pat %d %s",
         S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 20, S.srvCorr, S.srvApplied or 0, S.bufPatched,
         S.airMask and "air:y" or "air:no")
     else
@@ -650,7 +650,7 @@ local function steer(curPos, root, hum, now)
         if bd <= (S.ballRange or 220) then
           local ty = bp.Y + S.hover
           local gyA = S.groundY
-          if gyA and ty < gyA then ty = gyA end
+          if gyA and ty < gyA + 2.0 then ty = gyA + 2.0 end
           local target = Vector3.new(bp.X, ty, bp.Z)
           local delta = target - curPos
           local dist = delta.Magnitude
@@ -1407,7 +1407,7 @@ local function patchBuf(b, pos)
       -- (signed, about 0.8 studs/s per unit, -128..127).
       local gy = S.groundY
       local vy = (S.vel and S.vel.Y) or 0
-      local above = (gy and pos.Y > gy + 0.4) or math.abs(vy) > 1.5
+      local above = (gy and pos.Y > gy + 0.15) or math.abs(vy) > 1.5
       tb[14] = above and 1 or 0
       local q = math.floor(vy / 0.8 + 0.5)
       if q > 127 then q = 127 elseif q < -128 then q = -128 end
@@ -1738,6 +1738,20 @@ local function scanSrvInbound(nm, packed)
       pos = Vector3.new(a, b, c)
     end
   end
+  -- v16: the real payload is Instance + ONE list of 12 numbers (x,y,z then a 3x3
+  -- rotation), so the 3-number check above never matched and every server
+  -- correction was thrown away (v15 scan: CORR mine=true pos=nil, srvApplied=0).
+  if nm == "MovementCorrection" and (not pos) and packed.n >= 2 then
+    local a2 = packed[2]
+    if type(a2) == "table" then
+      local x, y, z = a2[1], a2[2], a2[3]
+      if x == nil then x, y, z = a2.x, a2.y, a2.z end
+      if type(x) == "number" and type(y) == "number" and type(z) == "number" then pos = Vector3.new(x, y, z) end
+    elseif typ(a2) == "CFrame" then
+      local okP, p2 = pcall(function() return a2.Position end)
+      if okP and p2 then pos = p2 end
+    end
+  end
   local corrMine = mine or (nm == "MovementCorrection" and not hasInst)
   if nm == "MovementCorrection" then
     S.srvCorr += 1
@@ -1825,7 +1839,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v15 SCAN ===")
+  add("=== ILLEGAL FLY v16 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -1917,13 +1931,13 @@ local function doScan()
     table.sort(by)
     add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", ") .. " err=" .. tostring(S.sniffErr or "none") .. " inboundRemotes=" .. tostring(S.inboundHooked))
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
-  add("v15 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
+  add("v16 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
   local maskTxt = "none"
   if S.airMask then
     maskTxt = ""
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
-  add("v15 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
+  add("v16 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
     add("PATCHST v15: bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
@@ -2415,7 +2429,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v15 loaded: press F (or tap FLY) - v15 follows with the camera, finds the real floor, and streams at 20 studs/s"
+return "Illegal Fly v16 loaded: press F (or tap FLY) - v15 follows with the camera, finds the real floor, and streams at 20 studs/s"
 
 
 
