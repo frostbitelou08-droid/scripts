@@ -450,6 +450,7 @@ local function opponentDodging(other)
 end
 
 local function tryTackle()
+	if shotHeld or chargingShot then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
 		if ok and active then return true end
@@ -489,7 +490,7 @@ local function tryDefensiveKick()
 	if ok then
 		shotHeld = true
 		lastDefensiveKick = os.clock()
-		task.delay(0.45, function() if not chargingShot then releaseMouse() end end)
+		task.delay(0.8, function() if not chargingShot then releaseMouse() end end)
 	end
 	return ok
 end
@@ -617,12 +618,16 @@ local function playTick()
 		elseif enemyHas and flat(ball - root.Position).Magnitude <= 7 and os.clock() >= nextDefensiveChoice then
 			local toward = flat(ball - root.Position)
 			local facing = flat(root.CFrame.LookVector)
-			local closeAndFacing = toward.Magnitude <= 4 and toward.Magnitude > 0.01
-				and facing.Magnitude > 0.01 and facing.Unit:Dot(toward.Unit) > 0.75
-			nextDefensiveChoice = os.clock() + 0.75
-			if closeAndFacing and math.random() < 0.25 then
-				if not tryDefensiveKick() then mode = "DEFEND: NO KICK" end
-			else
+			local closeAndFacing = toward.Magnitude <= 4.5 and toward.Magnitude > 0.01
+				and facing.Magnitude > 0.01 and facing.Unit:Dot(toward.Unit) > 0.65
+			local slideAge = os.clock() - lastTackle
+			local slideCooling = slideAge < 1.2
+			nextDefensiveChoice = os.clock() + 0.12
+			if shotHeld then
+				mode = "DEFEND: CHARGING"
+			elseif closeAndFacing and slideCooling and slideAge >= 0.22 then
+				if tryDefensiveKick() then mode = "DEFEND: KICK" end
+			elseif not slideCooling then
 				if not tryTackle() then mode = "DEFEND: NO TACKLE" end
 			end
 		end
@@ -739,8 +744,14 @@ local function playTick()
 			if isOpponent(other) and not (enemyHas and other == holder) then
 				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
 				if r then
-					local gap = flat(sample - r.Position).Magnitude
-					if gap < 12 then score -= (12 - gap) * (passive and 3 or 1.2) end
+					local projected = r.Position + flat(r.AssemblyLinearVelocity) * 0.3
+					local gap = flat(sample - projected).Magnitude
+					local currentGap = flat(root.Position - r.Position).Magnitude
+					if gap < 14 then
+						local weight = passive and 2.5 or 1.6
+						if currentGap < 7 then weight += 0.8 end
+						score -= (14 - gap) * weight
+					end
 				end
 			end
 		end
