@@ -1030,9 +1030,9 @@ local function playTick()
 		local vacantGoal = verifiedGoalkeeperState and not keeperRootPart and not opposingNearGoal and not uncertainTeamNearGoal
 		local urgentLob = missedDive or vacantGoal
 		local shotTarget, shotClearance, cornerScore = nil, -math.huge, -math.huge
-		if goalFrame and goalSize and (urgentLob or (goalVector.Magnitude >= 30 and goalVector.Magnitude <= 82 and goodAngle and not keeperClose)) then
+		if goalFrame and goalSize and goodAngle and goalVector.Magnitude <= 65 and (urgentLob or (goalVector.Magnitude >= 30 and not keeperClose)) then
 			for _, corner in ipairs({{-1,1},{1,1},{-1,-1},{1,-1}}) do
-				local point = (goalFrame * CFrame.new(goalSize.X * 0.28 * corner[1], goalSize.Y * 0.25 * corner[2], 0)).Position
+				local point = (goalFrame * CFrame.new(goalSize.X * 0.23 * corner[1], goalSize.Y * 0.18 * corner[2], 0)).Position
 				local lane = flat(point - root.Position)
 				local clearance = math.huge
 				if lane.Magnitude > 0.1 then
@@ -1055,7 +1055,6 @@ local function playTick()
 		local useLob = shotTarget and urgentLob
 		local keeperAway = keeperRootPart and flat(keeperRootPart.Position - goal).Magnitude > 32
 		local openGoal = shotTarget and (keeperAway or vacantGoal) and not opposingNearGoal and not uncertainTeamNearGoal and shotClearance >= 7
-		local directShot = useLob or openGoal
 		local nearestDefender = math.huge
 		local flickThreat = false
 		for _, opponent in ipairs(Players:GetPlayers()) do
@@ -1070,6 +1069,7 @@ local function playTick()
 				if distance < safetyRange or predicted < safetyRange then flickThreat = true end
 			end
 		end
+		local directShot = useLob or openGoal or (shotTarget and flickThreat and shotClearance >= 7 and goalVector.Magnitude <= 55)
 		local heldFor = possessionSince > 0 and os.clock() - possessionSince or 0
 		local pressured = nearestDefender < 25
 		local requiredClearance = (pressured or heldFor > 2.5) and 4 or 6
