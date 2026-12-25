@@ -66,6 +66,7 @@ end
 
 -- Close-range opponent attack detection, based on the game's replicated Ball events.
 local RunService = game:GetService("RunService")
+local playing = false
 local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
 local attackEvents, attacks = {}, {}
 local lastDodge = 0
@@ -102,7 +103,7 @@ local function connectAttacks()
 	for _, remote in ipairs(folder:GetChildren()) do
 		if remote.Name ~= "State" and (remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent")) then
 			local connection = remote.OnClientEvent:Connect(function(kind, userId, ...)
-				if not dodgeEnabled or type(userId) ~= "number" then return end
+				if not (dodgeEnabled or playing) or type(userId) ~= "number" then return end
 				local other = Players:GetPlayerByUserId(userId)
 				if not isOpponent(other) then return end
 				if kind == "KickChargeCanceled" then
@@ -155,7 +156,7 @@ local function getDodgeModules()
 end
 
 local function dodgeTick()
-	if not dodgeEnabled or os.clock() - lastDodge < 0.4 then return end
+	if not (dodgeEnabled or playing) or os.clock() - lastDodge < 0.4 then return end
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -257,8 +258,9 @@ local function dodgeTick()
 end
 
 -- Simple field movement. Only target the opposing goal when team identity is known.
-local playing, controllers, moveChar = false, nil, nil
+local controllers, moveChar = nil, nil
 local lastMove = 0
+local feintStart, nextFeint, feintSide = 0, 0, 1
 local renderMoveConnection, simulationMoveConnection
 
 local ownedMove
@@ -535,14 +537,37 @@ local function playTick()
 	local stopDistance = teammateHas and 4 or (carrying and 8 or 3)
 	if delta.Magnitude <= stopDistance then stopMoving(); return end
 
-	-- Score several routes and choose one with space around opponents.
+	-- Feint briefly, then cut away when carrying near a defender.
 	local desired = delta.Unit
+	local nearest = math.huge
+	if carrying then
+		for _, other in ipairs(Players:GetPlayers()) do
+			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if r and isOpponent(other) then
+				local offset = flat(r.Position - root.Position)
+				if offset.Magnitude > 0.01 and desired:Dot(offset.Unit) > 0.1 then
+					nearest = math.min(nearest, offset.Magnitude)
+				end
+			end
+		end
+	end
+	local now = os.clock()
+	if carrying and nearest < 16 and now >= nextFeint then
+		feintStart, nextFeint = now, now + 2.2 + math.random() * 0.8
+		feintSide = math.random(0, 1) == 0 and -1 or 1
+	end
+	local feint = 0
+	if carrying and nearest < 18 and feintStart > 0 then
+		local age = now - feintStart
+		if age < 0.25 then feint = feintSide * 0.7
+		elseif age < 0.75 then feint = -feintSide * 0.9 end
+	end
 	local bestDirection, bestScore = desired, -math.huge
 	for _, angle in ipairs({0, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45}) do
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * 5
-		if carrying then score += math.sin(os.clock() * 3.5) * angle * 1.2 end
+		if carrying then score += feint * angle * 4 end
 		for _, other in ipairs(Players:GetPlayers()) do
 			if isOpponent(other) and not (enemyHas and other == holder) then
 				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
@@ -576,7 +601,11 @@ playButton.Activated:Connect(function()
 		return
 	end
 	playing = true
-	playButton.Text = "Auto Play: ON"
+	if not getDodgeModules() then
+		playButton.Text = "Auto: dodge unavailable"
+	else
+		playButton.Text = "Auto Play: ON"
+	end
 end)
 
 dodgeButton.Activated:Connect(function()
@@ -606,7 +635,7 @@ if RunService.PreSimulation then
 	simulationMoveConnection = RunService.PreSimulation:Connect(reapplyMove)
 end
 attackConnection = RunService.Heartbeat:Connect(function()
-	if alive and dodgeEnabled then pcall(dodgeTick) end
+	if alive and (dodgeEnabled or playing) and dodge and controls and slide and teams then pcall(dodgeTick) end
 	if alive and playing then
 		local ok, err = pcall(playTick)
 		if not ok then
