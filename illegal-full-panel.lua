@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "1"
+versionBox.Text = "2"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -756,6 +756,7 @@ local function tryShot(goal)
 		if ok then flickHeld = true end
 		task.wait(0.1)
 		releaseFlick()
+		task.wait(0.3)
 		if not valid() then return end
 		shotPhase = "jump"
 		contestJump(humanoid, true)
@@ -796,32 +797,6 @@ local function tryShot(goal)
 end
 
 local cameraBindName = "IllegalPanelShotCamera"
-RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 1, function()
-	if not alive or not playing then return end
-	local cam, char = workspace.CurrentCamera, player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not cam or not root then return end
-	local now = os.clock()
-	if now < shotSnapUntil then
-		local target = shotAimTarget or opposingGoal(char, true)
-		if target then
-			local eye = cam.CFrame.Position
-			if (target - eye).Magnitude > 0.1 then cam.CFrame = CFrame.lookAt(eye, target) end
-		end
-	elseif chargingShot and shotPhase == "charge" then
-		local base = root.Position + Vector3.new(0, 3, 0)
-		local a1, a2 = now * 31, now * 23
-		local eye = base + Vector3.new(
-			math.cos(a1) * (9 + 5 * math.noise(now * 19, 1.3)),
-			math.sin(a2) * 7 + 2,
-			math.sin(a1 * 1.37) * (9 + 5 * math.noise(now * 17, 5.1)))
-		local dir = Vector3.new(math.noise(now * 67.3, 0.11),
-			math.noise(now * 71.9, 3.37) * 1.5, math.noise(now * 63.1, 7.77))
-		if dir.Magnitude < 0.001 then dir = Vector3.new(1, 0, 0) end
-		cam.CFrame = CFrame.lookAt(eye, eye + dir.Unit * 40) * CFrame.Angles(0, 0, now * 71)
-		cam.FieldOfView = math.clamp((shotCameraFov or 70) + 38 * math.abs(math.noise(now * 43, 2.2)), 20, 120)
-	end
-end)
 
 local function playTick()
 	if not playing or os.clock() - lastMove < 0.05 then return end
@@ -935,7 +910,10 @@ local function playTick()
 		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
 		if not owner and flat(ball - root.Position).Magnitude < 14 then
 			local pickupDistance = flat(ball - root.Position).Magnitude
-			if pickupDistance > 3 and pickupDistance < 7 and os.clock() - lastPickupJump > 3
+			local toBall = flat(ball - root.Position)
+			local closingSpeed = toBall.Magnitude > 0.1 and math.max(0, flat(root.AssemblyLinearVelocity):Dot(toBall.Unit)) or 0
+			local jumpDistance = math.clamp(7 + closingSpeed * 0.2, 8, 13.5)
+			if pickupDistance > 3 and pickupDistance <= jumpDistance and os.clock() - lastPickupJump > 3
 				and humanoid.FloorMaterial ~= Enum.Material.Air then
 				lastPickupJump = os.clock()
 				contestJump(humanoid, true)
@@ -1260,60 +1238,9 @@ local function playTick()
 	if ok then moveChar, ownedMove = character, bestDirection; autoSprint(true) end
 end
 
--- Mirror the working ballistic shot: preview follows the camera, release aims at the opposing goal.
-local shotProtocol, shotCommands
-local protocolOriginals, protocolWrappers = {}, {}
-local function installShotProtocol()
-	if shotProtocol then return end
-	local proto = getModule("Modules.Actions.ActionRemoteProtocol")
-	if type(proto) ~= "table" then return end
-	shotCommands = getModule("Modules.Actions.ActionCommands")
-	shotProtocol = proto
-	for _, name in ipairs({"Send", "Start", "Update", "Release", "Charge", "ChargeStart", "ChargeEnd", "Shoot", "Kick", "KickStart", "KickEnd", "Fire", "Trigger"}) do
-		local original = proto[name]
-		if type(original) == "function" then
-			local wrapped = function(command, ...)
-				if alive and playing and (chargingShot or os.clock() < shotProtocolUntil) and type(command) == "table" and command ~= proto then
-					pcall(function()
-						local isShot = command.PassType == "Shot" or command.Mode == "Volley"
-						if not isShot and shotCommands then
-							for _, fn in ipairs({"IsVolley", "IsShot", "IsKick"}) do
-								if type(shotCommands[fn]) == "function" then
-									local ok, value = pcall(shotCommands[fn], command)
-									if ok and value then isShot = true; break end
-								end
-							end
-						end
-						if not isShot and command.PassType == nil then
-							isShot = type(command.AimDirection) == "table" and (command.KickDirection ~= nil or command.TargetPosition ~= nil)
-						end
-						if not isShot then return end
-						local char, cam = player.Character, workspace.CurrentCamera
-						local root = char and char:FindFirstChild("HumanoidRootPart")
-						local aim = command.AimDirection
-						local origin = type(aim) == "table" and aim.Origin
-						if typeof(origin) ~= "Vector3" then origin = root and root.Position end
-						if not origin then return end
-						local preview = not shotFinalizing and (name == "Start" or name == "Update" or name == "Charge" or name == "ChargeStart" or name == "KickStart")
-						local target = preview and cam and (origin + cam.CFrame.LookVector * 300) or shotAimTarget or (char and opposingGoal(char, true))
-						if not target or (target - origin).Magnitude < 0.1 then return end
-						local dir = (target - origin).Unit
-						if type(aim) == "table" then aim.TargetPosition = target; aim.Direction = dir end
-						command.TargetPosition = target
-						local flat = Vector3.new(dir.X, 0, dir.Z)
-						if flat.Magnitude > 0 then command.KickDirection = flat.Unit end
-					end)
-				end
-				return original(command, ...)
-			end
-			proto[name] = wrapped
-			protocolOriginals[name], protocolWrappers[name] = original, wrapped
-		end
-	end
-end
-
+local ballisticInstance
 local function startAutoplay()
-	installShotProtocol()
+	if ballisticInstance then ballisticInstance.on = true end
 	controllers = controllers or getModule("Modules.Characters.CharacterControllers")
 	teams = teams or getModule("Client.Gameplay.ActorTeams")
 	controls = controls or getModule("Modules.Gameplay.Controls")
@@ -1382,10 +1309,9 @@ local function stop()
 	releaseTackle()
 	stopMoving()
 	RunService:UnbindFromRenderStep(cameraBindName)
-	if shotProtocol then
-		for name, original in pairs(protocolOriginals) do
-			if shotProtocol[name] == protocolWrappers[name] then shotProtocol[name] = original end
-		end
+	if ballisticInstance and type(ballisticInstance.Destroy) == "function" then
+		pcall(ballisticInstance.Destroy)
+		ballisticInstance = nil
 	end
 	if cameraConnection then cameraConnection:Disconnect() end
 	if renderMoveConnection then renderMoveConnection:Disconnect() end
@@ -1409,6 +1335,7 @@ keyConnection = UIS.InputBegan:Connect(function(input, processed)
 	elseif input.KeyCode == Enum.KeyCode.O and os.clock() > ignoreAutoOUntil then
 		if playing then
 			playing = false
+			if ballisticInstance then ballisticInstance.on = false end
 			shotToken += 1
 			finishShotVisual()
 			releaseJump()
@@ -1422,7 +1349,14 @@ keyConnection = UIS.InputBegan:Connect(function(input, processed)
 	end
 end)
 
+local ballisticOk = pcall(function()
+	local source = game:HttpGet("https://raw.githubusercontent.com/frostbitelou08-droid/scripts/3772f75ac14864a9bf7574552abb7881060036be/ballistic-fixed.lua")
+	local chunk = assert(loadstring(source))
+	chunk()
+	ballisticInstance = env.GoalSnipe
+end)
 startAutoplay()
+if not ballisticOk or not ballisticInstance then playButton.Text = "Auto: ballistic load failed" end
 
 task.spawn(function()
 	while alive do
