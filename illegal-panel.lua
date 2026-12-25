@@ -59,7 +59,7 @@ end
 
 -- Close-range opponent attack detection, based on the game's replicated Ball events.
 local RunService = game:GetService("RunService")
-local dodgeEnabled, dodge, controls, slide, teams, attackConnection = false, nil, nil, nil, nil, nil
+local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
 local attackEvents, attacks = {}, {}
 local lastDodge = 0
 
@@ -109,8 +109,14 @@ local function connectAttacks()
 				if kind == "TackleStarted" or kind == "KickChargeStarted" then entry = {} end
 				entry.kind = kind == "TackleStarted" and "slide" or "kick"
 				entry.seen = now
-				entry.started = now
-				entry.direction = nil
+				entry.started = entry.started or now
+				if kind == "KickChargeStarted" then entry.chargeStarted = now end
+				if kind == "KickChargeUpdated" and not entry.chargeStarted then entry.chargeStarted = now end
+				if kind == "KickReleased" then
+					entry.releasedAt = now
+					entry.chargeDuration = entry.chargeStarted and (now - entry.chargeStarted) or 0
+				end
+				if kind == "TackleStarted" then entry.direction = nil end
 				for i = 1, select("#", ...) do
 					local value = select(i, ...)
 					if typeof(value) == "Vector3" and value.Magnitude > 0.95 and value.Magnitude < 1.05 then
@@ -133,6 +139,7 @@ local function getDodgeModules()
 	controls = controls or getModule("Modules.Gameplay.Controls")
 	slide = slide or getModule("Modules.Actions.SlideTackle")
 	teams = teams or getModule("Client.Gameplay.ActorTeams")
+	hitboxes = hitboxes or getModule("Modules.Gameplay.HitboxSettings")
 	if not (dodge and controls and slide and teams) then return false end
 	if type(dodge.HandleInputBegan) ~= "function" or type(controls.CreateInput) ~= "function"
 		or type(controls.IsAvailable) ~= "function" then return false end
@@ -151,6 +158,29 @@ local function dodgeTick()
 		if ok and active then return end
 	end
 	local now = workspace:GetServerTimeNow()
+	-- Read the game's slide state even if the start event was missed.
+	local constants = slide.Constants
+	if type(slide.GetSlidingUntil) == "function" and type(constants) == "table"
+		and type(constants.TotalMotionSeconds) == "number" then
+		for _, other in ipairs(Players:GetPlayers()) do
+			local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 12 then
+				local ok, untilTime = pcall(slide.GetSlidingUntil, other.Character)
+				if ok and type(untilTime) == "number" then
+					local age = now - (untilTime - constants.TotalMotionSeconds)
+					if age >= -0.06 and age <= constants.TotalMotionSeconds + 0.06 then
+						local previous = attacks[other]
+						local started = untilTime - constants.TotalMotionSeconds
+						if not previous or previous.kind ~= "slide" or math.abs(previous.started - started) > 0.15 then
+							previous = { kind = "slide", started = started }
+							attacks[other] = previous
+						end
+						previous.seen = now
+					end
+				end
+			end
+		end
+	end
 	for other, attack in pairs(attacks) do
 		local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
 		if not otherRoot or not isOpponent(other) or now - attack.seen > 1.0 then
@@ -163,24 +193,35 @@ local function dodgeTick()
 			local facing = distance > 0.01 and direction:Dot(offset.Unit) or 1
 			local danger = false
 			if attack.kind == "kick" then
-				-- Deliberately conservative: do not react to faraway kickers.
-				danger = distance <= 6 and facing >= 0.75
-			elseif attack.kind == "slide" and distance <= 9 and facing >= 0.6 then
+				-- Ignore short taps; time charge from the first observed charge event.
+				local charge = attack.chargeDuration or (attack.chargeStarted and now - attack.chargeStarted) or 0
+				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.3
+				danger = fresh and charge >= 0.45 and distance <= 6 and facing >= 0.75
+			elseif attack.kind == "slide" and distance <= 12 and facing >= 0.4 then
 				local age = math.max(0, now - attack.started)
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
-					local start = constants.HitboxDelaySeconds
+					local first = constants.HitboxDelaySeconds
 					local span = constants.HitboxSeconds
-					if type(start) == "number" and type(span) == "number" and age <= start + span + 0.06 then
-						local future = math.max(age, start)
-						if future - age <= 0.20 then
-							local ok1, currentTravel = pcall(slide.GetTravel, age)
-							local ok2, futureTravel = pcall(slide.GetTravel, future)
-							if ok1 and ok2 and type(currentTravel) == "number" and type(futureTravel) == "number" then
-								local advance = math.max(0, futureTravel - currentTravel)
-								local predictedOther = flat(otherRoot.Position) + direction * advance
-								local predictedMine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (future - age)
-								danger = (predictedMine - predictedOther).Magnitude <= 4.5
+					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
+						local beginAt = math.max(age, first)
+						local endAt = math.min(first + span, age + 0.25)
+						local box = hitboxes and hitboxes.SlideTackle
+						local radius = 4.5
+						if type(box) == "table" and typeof(box.Size) == "Vector3" then
+							radius = math.clamp(math.max(box.Size.X, box.Size.Z) * 0.5 + 0.7, 3, 5.5)
+						end
+						local okCurrent, currentTravel = pcall(slide.GetTravel, age)
+						if okCurrent and type(currentTravel) == "number" and endAt >= beginAt then
+							for i = 0, 6 do
+								local moment = beginAt + (endAt - beginAt) * i / 6
+								local okFuture, futureTravel = pcall(slide.GetTravel, moment)
+								if okFuture and type(futureTravel) == "number" then
+									local advance = math.max(0, futureTravel - currentTravel)
+									local theirs = flat(otherRoot.Position) + direction * advance
+									local mine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (moment - age)
+									if (mine - theirs).Magnitude <= radius then danger = true; break end
+								end
 							end
 						end
 					end
