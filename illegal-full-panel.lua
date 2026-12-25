@@ -415,6 +415,29 @@ local function releaseTackle()
 	end
 	tackleHeld, tackleMethod = false, nil
 end
+local function opponentDodging(other)
+	local character = other and other.Character
+	if not character then return false end
+	for _, obj in ipairs({other, character}) do
+		for _, name in ipairs({"Dodging", "IsDodging", "Dribbling", "IsDribbling"}) do
+			if obj:GetAttribute(name) == true then return true end
+		end
+	end
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	local animator = hum and hum:FindFirstChildOfClass("Animator")
+	if animator then
+		local ok, tracks = pcall(animator.GetPlayingAnimationTracks, animator)
+		if ok then
+			for _, track in ipairs(tracks) do
+				local anim = track.Animation
+				local name = ((anim and anim.Name) or track.Name or ""):lower()
+				if name:find("dodge", 1, true) or name:find("dribble", 1, true) then return true end
+			end
+		end
+	end
+	return false
+end
+
 local function tryTackle()
 	if dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
@@ -576,7 +599,9 @@ local function playTick()
 		target, mode = leftScore >= rightScore and left or right, "OPEN"
 	else
 		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
-		if enemyHas and flat(ball - root.Position).Magnitude <= 7 then
+		if enemyHas and opponentDodging(holder) then
+			mode = "WAIT: OPPONENT DODGE"
+		elseif enemyHas and flat(ball - root.Position).Magnitude <= 7 then
 			local toward = flat(ball - root.Position)
 			local facing = flat(root.CFrame.LookVector)
 			if toward.Magnitude <= 4 and toward.Magnitude > 0.01 and facing.Magnitude > 0.01 and facing.Unit:Dot(toward.Unit) > 0.75 then
