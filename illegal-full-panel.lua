@@ -183,7 +183,7 @@ local function dodgeTick()
 				local charge = attack.chargeDuration or (attack.chargeStarted and now - attack.chargeStarted)
 				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
 				-- If the start event was missed, allow a nearby released kick.
-				local charged = charge and charge >= 0.2 or (charge == nil and attack.releasedAt ~= nil)
+				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
 			elseif attack.kind == "slide" and distance <= 9 and facing >= 0.6 then
 				local age = math.max(0, now - attack.started)
@@ -232,6 +232,7 @@ local lastMove = 0
 local lastContestJump = 0
 local recovering = {}
 local jukeUntil, jukeDirection = 0, nil
+local passSeen = {}
 local feintStart, nextFeint, feintSide = 0, 0, 1
 local vimOk, vim = pcall(game.GetService, game, "VirtualInputManager")
 local jumpHeld, jumpMethod = false, nil
@@ -675,6 +676,41 @@ local function playTick()
 		end
 	end
 	playButton.Text = "Auto: " .. mode
+	if carrying and not chargingShot then
+		for _, other in ipairs(Players:GetPlayers()) do
+			local rival = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if rival and isOpponent(other) then
+				local offset = flat(rival.Position - root.Position)
+				local distance = offset.Magnitude
+				local along = offset:Dot(forward)
+				if distance < 14 and along > 1 then
+					passSeen[other] = true
+				elseif passSeen[other] and distance < 12 and along < -0.5 and os.clock() >= jukeUntil then
+					local side = Vector3.new(-forward.Z, 0, forward.X)
+					local leftPoint = root.Position + (forward + side) * 5
+					local rightPoint = root.Position + (forward - side) * 5
+					local leftSpace, rightSpace = math.huge, math.huge
+					for _, p in ipairs(Players:GetPlayers()) do
+						local r = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+						if r and isOpponent(p) then
+							leftSpace = math.min(leftSpace, flat(r.Position - leftPoint).Magnitude)
+							rightSpace = math.min(rightSpace, flat(r.Position - rightPoint).Magnitude)
+						end
+					end
+					local chosen = leftSpace >= rightSpace and side or -side
+					local cut = forward * 0.7 + chosen
+					if cut.Magnitude > 0.01 then jukeDirection, jukeUntil = cut.Unit, os.clock() + 0.45 end
+					passSeen[other] = nil
+				elseif distance >= 18 then
+					passSeen[other] = nil
+				end
+			else
+				passSeen[other] = nil
+			end
+		end
+	else
+		table.clear(passSeen)
+	end
 	if carrying and not chargingShot then
 		local now, serverNow = os.clock(), workspace:GetServerTimeNow()
 		if now >= jukeUntil then
