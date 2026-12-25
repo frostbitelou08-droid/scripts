@@ -1,5 +1,25 @@
 --[[
-    Illegal Soccer - Fly v14  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v15  (Roblox / Delta executor, MuMu Player)
+
+    v15 (after the v14 SCAN):
+      * CAMERA LEFT BEHIND: the game update its camera early in the frame
+        (RenderPriority.Camera) from the root position the game/server put back
+        every frame, so the view stayed behind while the character was at the ball.
+        step() run at priority 2000 (after the camera update) and now keep the
+        camera at the same offset from the root every frame while flying.
+      * STUCK IN THE GROUND: the remembered ground height (3.94, from the spawn)
+        was clamped everywhere. The floor is now raycast under the character
+        (FLY on, while flying, FLY off) and the root is put back on top of it.
+      * HUMAN: back to the v13 state while flying (PlatformStand + Physics - the
+        only one where the character actually move on screen). Within ~4.5 studs
+        of the ball the humanoid is let go for a moment so it can grab the ball.
+      * SERVER: v14 streamed 60 studs/s (2 studs a packet). The server probably
+        only take walking-speed steps: the stream default is 20/s now (NET -/+).
+      * PACKET: with no learned air state, use the encoding from the v8 REC dump:
+        byte 13 = 1 while airborne, byte 9 = vertical speed (~0.8 studs/s per
+        unit). SCAN also show PATCHST (the bytes we sent).
+      * No more "teach jump" gate on the first F (the game block the native jump,
+        so it never produced air packets).
 
     v12 (after the v11 SCAN): the alt was going half into the ground instead of
     up. The scan showed why:
@@ -201,7 +221,8 @@ local S = {
   holdUp = false, holdDown = false,
   gentle = false, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
-  netPos = nil, netLast = 0, netMax = 60, netReverts = 0, netResync = 0, netSent = 0,
+  netPos = nil, netLast = 0, netMax = 20, netReverts = 0, netResync = 0, netSent = 0,
+  patchSt = nil, standOff = nil, floorTick = 0, camOff = nil,
   lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
   suspAt = 0, resumeAt = 0, gState = nil, airBytes = nil, airMask = nil, gHits = 0, airHits = 0, suspBtn = nil,
   srvCorr = 0, srvSnap = 0, srvEcho = 0, srvPos = nil, srvAt = 0, srvLines = {}, netLabel = nil,
@@ -448,7 +469,7 @@ S.advanceNet = function(now)
   local delta = S.pos - S.netPos
   local dist = delta.Magnitude
   if dist < 0.001 then return end
-  local lim = (S.netMax or 60) * dt
+  local lim = (S.netMax or 20) * dt
   if lim < 0.02 then lim = 0.02 end
   if dist <= lim then
     S.netPos = S.pos
@@ -458,6 +479,39 @@ S.advanceNet = function(now)
   local gyN = S.groundY
   if gyN and S.netPos.Y < gyN then S.netPos = Vector3.new(S.netPos.X, gyN, S.netPos.Z) end
   S.netSent += 1
+end
+
+-- v15: the real floor under the character (raycast). The old code remembered the
+-- ground height from the spawn (3.94) and clamped the root there everywhere, which
+-- is why the alt got stuck half inside the ground in other places.
+S.floorYAt = function(root)
+  if not root then return nil end
+  local ok, res = pcall(function()
+    local params = RaycastParams.new()
+    local okF, ft = pcall(function() return Enum.RaycastFilterType.Exclude end)
+    params.FilterType = (okF and ft) or Enum.RaycastFilterType.Blacklist
+    params.FilterDescendantsInstances = root.Parent and { root.Parent } or {}
+    params.IgnoreWater = true
+    local hit = Workspace:Raycast(root.Position + Vector3.new(0, 3, 0), Vector3.new(0, -500, 0), params)
+    if hit then return hit.Position.Y end
+    return nil
+  end)
+  if ok and type(res) == "number" then return res end
+  return nil
+end
+
+S.updateFloor = function(root, now)
+  if not root then return end
+  if now - (S.floorTick or 0) < 0.4 then return end
+  S.floorTick = now
+  local hitY = S.floorYAt(root)
+  if hitY == nil then return end
+  local off = S.standOff or 3.94
+  if (not S.on) and root.Parent then
+    local m = root.Position.Y - hitY
+    if m > 1.5 and m < 8 then off = m; S.standOff = off end
+  end
+  S.groundY = hitY + off
 end
 
 local function initRig(root, hum)
@@ -484,6 +538,9 @@ local function initRig(root, hum)
     local okG, gm = pcall(function() return hum and hum.FloorMaterial end)
     if okG and gm and gm ~= Enum.Material.Air then S.groundY = root.Position.Y end
   end
+  S.camOff = nil
+  S.floorTick = 0
+  S.updateFloor(root, os.clock() + 1)
   S.netLast = os.clock()
   S.netReverts = 0
   S.netResync = 0
@@ -526,8 +583,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v14 %s w %d fight %d gap %.1f net %.0f corr %d srv %d pat %d %s",
-        S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 60, S.srvCorr, S.srvApplied or 0, S.bufPatched,
+      S.diag.Text = string.format("v15 %s w %d fight %d gap %.1f net %.0f corr %d srv %d pat %d %s",
+        S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 20, S.srvCorr, S.srvApplied or 0, S.bufPatched,
         S.airMask and "air:y" or "air:no")
     else
       S.diag.Text = "off - press F or FLY"
@@ -641,7 +698,12 @@ local function step(dt)
     end
     return
   end
-  if not S.on then return end
+  if not S.on then
+    -- v15: learn the standing offset from the real floor while FLY is off
+    local r0 = getRig()
+    if r0 then S.updateFloor(r0, os.clock()) end
+    return
+  end
   local root, hum = getRig()
   if not root then
     S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite, S.netPos = nil, nil, nil, nil, nil, nil, nil
@@ -762,19 +824,25 @@ local function step(dt)
         pcall(ctrl.SetMoveCommand, root.Parent, ZERO)
       end
     end
-    -- v14: keep the humanoid ALIVE while flying (no PlatformStand / Physics state).
-    -- v13 put it in PlatformStand + Physics, and the game does not let a "stunned"
-    -- humanoid grab the ball (alt could not pick the ball up). Root is still driven
-    -- by our CFrame writes, so nothing pull us down.
-    if hum.PlatformStand == true then pcall(function() hum.PlatformStand = false end) end
+    -- v15: back to the v13 state while flying - PlatformStand + Physics (the only
+    -- one where the character actually move on screen; v14's live humanoid was
+    -- pulled straight back by the game controller). While the ball is close the
+    -- humanoid is let go for a moment so it can touch / grab the ball.
     if now - S.stateAt > 0.35 then
       S.stateAt = now
-      local fmK = Enum.Material.Air
-      pcall(function() fmK = hum.FloorMaterial end)
-      pcall(function()
-        if fmK == Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Freefall)
-        else hum:ChangeState(Enum.HumanoidStateType.Running) end
-      end)
+      local ballK = getBall()
+      local nearBall = false
+      if ballK then
+        local okB, bp = pcall(function() return ballK.Position end)
+        if okB and bp then nearBall = (bp - root.Position).Magnitude < 4.5 end
+      end
+      if nearBall then
+        pcall(function() hum.PlatformStand = false end)
+        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+      else
+        pcall(function() hum.PlatformStand = true end)
+        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+      end
     end
     local ctrlM = getControllers()
     if ctrlM and type(ctrlM.SetMoveCommand) == "function" then
@@ -797,10 +865,33 @@ local function step(dt)
   if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" end
   S.root = root
   if S.advanceNet then S.advanceNet(now) end
+  S.updateFloor(root, now)
   if mode == "VEL" then
     writeRoot(false, true)
   else
     writeRoot(true, true)
+  end
+  -- v15: keep the camera on the character. The game's camera update run earlier in
+  -- the frame (RenderPriority.Camera) from the root position the game/server put
+  -- back every frame, so the view stayed behind while the character was elsewhere.
+  -- step() run at priority 2000, after that, so this write stick for the frame.
+  do
+    local cam = Workspace.CurrentCamera
+    if cam and root and root.Parent then
+      local rp = root.Position
+      if not S.camOff then
+        local okCo, co = pcall(function() return cam.CFrame.Position - rp end)
+        if okCo then S.camOff = co end
+      end
+      if S.camOff then
+        local wantP = rp + S.camOff
+        local cc = cam.CFrame
+        if (cc.Position - wantP).Magnitude > 0.2 then
+          local okC, ncf = pcall(function() return CFrame.new(wantP) * cc.Rotation end)
+          if okC and ncf then pcall(function() cam.CFrame = ncf end) end
+        end
+      end
+    end
   end
   pushUi(now)
 end
@@ -1310,7 +1401,19 @@ local function patchBuf(b, pos)
       for i = 1, 6 do
         if am[i] then tb[8 + i] = ab[i] end
       end
+    elseif #tb >= 16 then
+      -- v15: no learned air state - use the encoding seen in the v8 REC dump:
+      -- byte 14 (1-based) = 1 while airborne, byte 10 (1-based) = vertical speed
+      -- (signed, about 0.8 studs/s per unit, -128..127).
+      local gy = S.groundY
+      local vy = (S.vel and S.vel.Y) or 0
+      local above = (gy and pos.Y > gy + 0.4) or math.abs(vy) > 1.5
+      tb[14] = above and 1 or 0
+      local q = math.floor(vy / 0.8 + 0.5)
+      if q > 127 then q = 127 elseif q < -128 then q = -128 end
+      tb[10] = q % 256
     end
+    S.patchSt = string.format("%d %d %d %d %d %d", tb[9], tb[10], tb[11], tb[12], tb[13], tb[14])
   end)
   if not ok then return nil end
   if rd16(tb, FIXED.xo, true) ~= xi or rd16(tb, FIXED.yo, false) ~= yi or rd16(tb, FIXED.zo, true) ~= zi then
@@ -1722,7 +1825,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v14 SCAN ===")
+  add("=== ILLEGAL FLY v15 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -1814,17 +1917,18 @@ local function doScan()
     table.sort(by)
     add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", ") .. " err=" .. tostring(S.sniffErr or "none") .. " inboundRemotes=" .. tostring(S.inboundHooked))
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
-  add("v14 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
+  add("v15 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
   local maskTxt = "none"
   if S.airMask then
     maskTxt = ""
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
-  add("v14 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
+  add("v15 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
+    add("PATCHST v15: bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v14: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " sent=" .. tostring(S.netSent) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried))
+    add("STREAM v15: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " sent=" .. tostring(S.netSent) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -1868,18 +1972,9 @@ setFly = function(on)
       if S.status then S.status.Text = "no character yet - spawn first" end
       return
     end
-    -- v13: the airborne state bytes only exist in the game's own packets while
-    -- FLY is off. Without them the server keep pinning y. So the first F jumps
-    -- once for the user, collects the packets, then fly automatically.
-    if (not S.airMask) and (not S.airTried) and (not S.teach) then
-      pcall(freeRig)
-      S.teach = true
-      S.teachAt = os.clock()
-      S.teachUntil = S.teachAt + 1.15
-      S.teachJumps = 0
-      if S.status then S.status.Text = "learning air state - jump ..." end
-      return
-    end
+    -- v15: no "teach jump" gate on the first F. The game block the native jump
+    -- (CharacterControllers.SetNativeJumpBlocked), so the gate never learned the air
+    -- bytes (airHits=0) and just made the first F do nothing for a second.
     S.teach = false
     S.on = true
     initRig(root, hum)
@@ -1891,12 +1986,14 @@ setFly = function(on)
       if rS then root, hum = rS, hS end
     end
     if root and root.Parent then
-      -- v14: never leave the character buried in the floor - if the root ended up
-      -- below the standing height, put it back on the ground plane before release.
+      -- v15: put the character back on top of the real floor (raycast) instead of a
+      -- stale Y from the spawn.
       pcall(function()
-        local gyO = S.groundY
-        if gyO and root.Position.Y < gyO - 0.2 then
-          root.CFrame = CFrame.new(Vector3.new(root.Position.X, gyO + 0.25, root.Position.Z))
+        local fy = S.floorYAt(root)
+        local off = S.standOff or 3.94
+        local want = fy and (fy + off + 0.05) or (((S.groundY or root.Position.Y)) + 0.3)
+        if root.Position.Y < want - 0.2 then
+          root.CFrame = CFrame.new(Vector3.new(root.Position.X, want, root.Position.Z))
         end
       end)
       pcall(function() root.Anchored = false end)
@@ -1927,6 +2024,7 @@ setFly = function(on)
       end
     end) end
     S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite = nil, nil, nil, nil, nil, nil
+    S.camOff = nil
   end
   if refreshUi then refreshUi() end
   S.lastUi = 0
@@ -2167,13 +2265,13 @@ local function buildUi()
 
   local netMinus = mkBtn(f, "NET -", 8, 384, 66, 30, 12)
   netMinus.MouseButton1Click:Connect(function()
-    S.netMax = math.max(4, (S.netMax or 60) - 6)
+    S.netMax = math.max(4, (S.netMax or 20) - 6)
     S.netLast = os.clock()
     if refreshUi then refreshUi() end
   end)
   local netPlus = mkBtn(f, "NET +", 80, 384, 66, 30, 12)
   netPlus.MouseButton1Click:Connect(function()
-    S.netMax = math.min(140, (S.netMax or 60) + 6)
+    S.netMax = math.min(140, (S.netMax or 20) + 6)
     S.netLast = os.clock()
     if refreshUi then refreshUi() end
   end)
@@ -2182,7 +2280,7 @@ local function buildUi()
   netLabel.TextColor3 = COL_DIM
   netLabel.Font = Enum.Font.GothamBold
   netLabel.TextSize = 11
-  netLabel.Text = "stream 60/s"
+  netLabel.Text = "stream 20/s"
   netLabel.Position = UDim2.new(0, 152, 0, 384)
   netLabel.Size = UDim2.new(0, 78, 0, 30)
   netLabel.Parent = f
@@ -2242,7 +2340,7 @@ local function buildUi()
       S.modeBtn.Text = "MODE: " .. S.mode .. (S.autoSwitched and " (->CTRL)" or "")
       S.modeBtn.BackgroundColor3 = (S.mode == "CTRL3D" or S.autoSwitched) and COL_WARN or COL_OFF
     end
-    if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 60) + 0.5)) end
+    if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 20) + 0.5)) end
     if S.spdLabel then S.spdLabel.Text = string.format("SPD %d", math.floor(S.speed + 0.5)) end
     if S.smLabel then S.smLabel.Text = string.format("SM %d", math.floor(S.smooth + 0.5)) end
   end
@@ -2317,7 +2415,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v14 loaded: press F (or tap FLY) - v14 keeps the humanoid alive so the alt can grab the ball, and FLY off no longer bury you"
+return "Illegal Fly v15 loaded: press F (or tap FLY) - v15 follows with the camera, finds the real floor, and streams at 20 studs/s"
 
 
 
