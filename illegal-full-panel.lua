@@ -433,8 +433,8 @@ local function releaseJump()
 	end
 	jumpHeld, jumpMethod = false, nil
 end
-local function contestJump(humanoid)
-	if not autoJumpEnabled or jumpHeld then return end
+local function contestJump(humanoid, deliberate)
+	if (not autoJumpEnabled and not deliberate) or jumpHeld then return end
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 
@@ -535,6 +535,9 @@ local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
 local shotStarted, shotSnapUntil = 0, 0
 local shotAimTarget
+local shotFinalizing = false
+local shotProtocolUntil = 0
+local lastPickupJump = -100
 local shotHeld, shotMethod = false, nil
 local ignoreAutoOUntil = 0
 local function releaseMouse()
@@ -715,43 +718,61 @@ local function tryShot(goal)
 		local ok, active = pcall(dodge.IsDribbling)
 		if ok and active then return false end
 	end
-	local pressed = false
-	ignoreAutoOUntil = os.clock() + 0.25
-	if type(keypress) == "function" and type(keyrelease) == "function" then
-
-		pressed = pcall(keypress, 0x4F)
-		if pressed then shotMethod = "executor" end
-	elseif vimOk and vim then
-
-		pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
-		if pressed then shotMethod = "virtual" end
-	end
-	if not pressed then return false end
-	shotHeld = true
-	shotAimTarget = goal
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return false end
 	shotToken += 1
 	local token = shotToken
+	shotAimTarget = goal
 	chargingShot = true
+	shotFinalizing = false
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
-	task.delay(0.65, function()
-		if not alive or not playing or token ~= shotToken or not chargingShot then return end
-		local character = player.Character
-		local currentGoal = shotAimTarget or (character and opposingGoal(character, true)) or goal
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		if root and currentGoal then
-			local facing = Vector3.new(currentGoal.X, root.Position.Y, currentGoal.Z)
+	task.spawn(function()
+		local function valid()
+			return alive and playing and chargingShot and token == shotToken and player.Character == character
+		end
+		local ok = false
+		if type(keypress) == "function" and type(keyrelease) == "function" then
+			ok = pcall(keypress, 0x51)
+			if ok then flickMethod = "executor" end
+		elseif vimOk and vim then
+			ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Q, false, game) end)
+			if ok then flickMethod = "virtual" end
+		end
+		if ok then flickHeld = true end
+		task.wait(0.1)
+		releaseFlick()
+		if not valid() then return end
+		contestJump(humanoid, true)
+		task.wait(0.3)
+		if not valid() then return end
+		local pressed = false
+		ignoreAutoOUntil = os.clock() + 0.25
+		if type(keypress) == "function" and type(keyrelease) == "function" then
+			pressed = pcall(keypress, 0x4F)
+			if pressed then shotMethod = "executor" end
+		elseif vimOk and vim then
+			pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
+			if pressed then shotMethod = "virtual" end
+		end
+		if not pressed then finishShotVisual(); nextShot = os.clock() + 1; return end
+		shotHeld = true
+		task.wait(0.55)
+		if not valid() then return end
+		shotFinalizing = true
+		shotSnapUntil = os.clock() + 0.4
+		local root = character:FindFirstChild("HumanoidRootPart")
+		local target = shotAimTarget or opposingGoal(character, true)
+		if root and target then
+			local facing = Vector3.new(target.X, root.Position.Y, target.Z)
 			if (facing - root.Position).Magnitude > 0.1 then root.CFrame = CFrame.lookAt(root.Position, facing) end
 		end
-		local currentCam = workspace.CurrentCamera
-		if currentGoal and currentCam then
-			local eye = currentCam.CFrame.Position
-			if (currentGoal - eye).Magnitude > 0.1 then
-				currentCam.CFrame = CFrame.lookAt(eye, currentGoal)
-			end
-		end
-		shotSnapUntil = os.clock() + 0.25
+		-- Give the game a rendered frame of goal aim before releasing the shot.
+		task.wait(0.1)
+		if not valid() then return end
+		shotProtocolUntil = os.clock() + 0.4
 		releaseMouse()
 		nextShot = os.clock() + 1.5
 		finishShotVisual()
@@ -898,6 +919,18 @@ local function playTick()
 	else
 		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
 		if not owner and flat(ball - root.Position).Magnitude < 14 then
+			local pickupDistance = flat(ball - root.Position).Magnitude
+			if pickupDistance > 3 and pickupDistance < 7 and os.clock() - lastPickupJump > 3
+				and humanoid.FloorMaterial ~= Enum.Material.Air then
+				for _, opponent in ipairs(Players:GetPlayers()) do
+					local rival = opponent.Character and opponent.Character:FindFirstChild("HumanoidRootPart")
+					if rival and isOpponent(opponent) and flat(rival.Position - ball).Magnitude < 13 then
+						lastPickupJump = os.clock()
+						contestJump(humanoid, true)
+						break
+					end
+				end
+			end
 			local nearestOpponent, nearestDistance = nil, math.huge
 			for _, other in ipairs(Players:GetPlayers()) do
 				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
@@ -1221,7 +1254,7 @@ local function installShotProtocol()
 		local original = proto[name]
 		if type(original) == "function" then
 			local wrapped = function(command, ...)
-				if alive and playing and chargingShot and type(command) == "table" and command ~= proto then
+				if alive and playing and (chargingShot or os.clock() < shotProtocolUntil) and type(command) == "table" and command ~= proto then
 					pcall(function()
 						local isShot = command.PassType == "Shot" or command.Mode == "Volley"
 						if not isShot and shotCommands then
@@ -1242,7 +1275,7 @@ local function installShotProtocol()
 						local origin = type(aim) == "table" and aim.Origin
 						if typeof(origin) ~= "Vector3" then origin = root and root.Position end
 						if not origin then return end
-						local preview = name == "Start" or name == "Update" or name == "Charge" or name == "ChargeStart" or name == "KickStart"
+						local preview = not shotFinalizing and (name == "Start" or name == "Update" or name == "Charge" or name == "ChargeStart" or name == "KickStart")
 						local target = preview and cam and (origin + cam.CFrame.LookVector * 300) or shotAimTarget or (char and opposingGoal(char, true))
 						if not target or (target - origin).Magnitude < 0.1 then return end
 						local dir = (target - origin).Unit
