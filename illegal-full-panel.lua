@@ -167,6 +167,28 @@ local function dodgeTick()
 		if ok and active then return end
 	end
 	local now = workspace:GetServerTimeNow()
+	local slideConstants = slide.Constants
+	if type(slide.GetSlidingUntil) == "function" and type(slideConstants) == "table"
+		and type(slideConstants.TotalMotionSeconds) == "number" then
+		for _, other in ipairs(Players:GetPlayers()) do
+			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if r and isOpponent(other) and (r.Position - root.Position).Magnitude <= 15 then
+				local ok, untilTime = pcall(slide.GetSlidingUntil, other.Character)
+				if ok and type(untilTime) == "number" then
+					local started = untilTime - slideConstants.TotalMotionSeconds
+					local age = now - started
+					if age >= -0.06 and age <= slideConstants.TotalMotionSeconds + 0.06 then
+						local entry = attacks[other]
+						if not entry or entry.kind ~= "slide" or math.abs(entry.started - started) > 0.15 then
+							entry = {kind = "slide", started = started}
+							attacks[other] = entry
+						end
+						entry.seen = now
+					end
+				end
+			end
+		end
+	end
 	for other, attack in pairs(attacks) do
 		local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
 		if not otherRoot or not isOpponent(other) or now - attack.seen > 1.0 then
@@ -184,8 +206,8 @@ local function dodgeTick()
 				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
 				-- If the start event was missed, allow a nearby released kick.
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
-				danger = fresh and charged and distance <= 7 and facing >= 0.55
-			elseif attack.kind == "slide" and distance <= 9 and facing >= 0.6 then
+				danger = fresh and charged and distance <= 8 and facing >= 0.55
+			elseif attack.kind == "slide" and distance <= 12 and facing >= 0.4 then
 				local age = math.max(0, now - attack.started)
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
@@ -193,7 +215,7 @@ local function dodgeTick()
 					local span = constants.HitboxSeconds
 					if type(start) == "number" and type(span) == "number" and age <= start + span + 0.06 then
 						local future = math.max(age, start)
-						if future - age <= 0.20 then
+						if future - age <= 0.30 then
 							local ok1, currentTravel = pcall(slide.GetTravel, age)
 							local ok2, futureTravel = pcall(slide.GetTravel, future)
 							if ok1 and ok2 and type(currentTravel) == "number" and type(futureTravel) == "number" then
@@ -603,7 +625,7 @@ local function playTick()
 			local sideLimit = math.max(2, goalSize.X * 0.5 - 1) + math.max(0, math.abs(localPos.Z) - 8) * 0.4
 			goodAngle = math.abs(localPos.X) <= sideLimit and math.abs(localPos.Z) >= 2
 		end
-		if goalVector.Magnitude <= 45 and goodAngle and not chargingShot then
+		if goalVector.Magnitude <= 38 and goodAngle and not chargingShot then
 			if not tryShot(goal) then mode = "NO SHOT CONTROL" end
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
@@ -839,6 +861,16 @@ local function playTick()
 			end
 		end
 	end
+	if wallNearby and nearest < 12 then
+		local back = -desired
+		local hit = workspace:Raycast(root.Position, back * 5, wallParams)
+		if not hit or not hit.Instance:IsA("BasePart") or not hit.Instance.CanCollide or math.abs(hit.Normal.Y) >= 0.5 then
+			local ok = pcall(controllers.SetMoveCommand, character, back)
+			if ok then moveChar, ownedMove = character, back; autoSprint(true) end
+			playButton.Text = "Auto: RETREAT"
+			return
+		end
+	end
 	local weave = 0
 	if carrying and not passive and delta.Magnitude > 18 then
 		weave = math.sin(now * 3.2) >= 0 and 0.22 or -0.22
@@ -847,12 +879,6 @@ local function playTick()
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * (passive and 1.5 or 5)
-		if wallNearby then
-			local hit = workspace:Raycast(root.Position, candidate * 7, wallParams)
-			if hit and hit.Instance:IsA("BasePart") and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
-				score -= 30 * (1 - math.clamp(hit.Distance / 7, 0, 1))
-			end
-		end
 		if carrying then
 			score += feint * angle * 4
 			if weave ~= 0 then score -= math.abs(angle - weave) * 1.1 end
