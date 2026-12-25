@@ -12,7 +12,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 222)
+panel.Size = UDim2.fromOffset(220, 252)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "23"
+versionBox.Text = "24"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -51,6 +51,15 @@ playButton.Parent = panel
 local goalButton = makeButton("Goal: AUTO", 60)
 local makeWayButton = makeButton("MAKE WAY: OFF", 112)
 local stopButton = makeButton("UNEXECUTE [H]", 164)
+local curveStatus = Instance.new("TextLabel")
+curveStatus.Position = UDim2.fromOffset(8, 213)
+curveStatus.Size = UDim2.new(1, -16, 0, 32)
+curveStatus.BackgroundTransparency = 1
+curveStatus.TextColor3 = Color3.new(1, 1, 1)
+curveStatus.TextSize = 12
+curveStatus.TextWrapped = true
+curveStatus.Text = "Curve: waiting for shot"
+curveStatus.Parent = panel
 local makeWay = false
 makeWayButton.Activated:Connect(function()
 	makeWay = not makeWay
@@ -559,6 +568,16 @@ local shotIsLob = false
 local shotIsCurve = false
 local curveHeld, curveMethod = false, nil
 local curveDirection, curveSweepUntil = 1, 0
+local curveLogging, curveSawL, curveSawO, curveMoves = false, false, false, 0
+local curveSnapRestore
+local curveInputBegan = UIS.InputBegan:Connect(function(input)
+	if not curveLogging then return end
+	if input.KeyCode == Enum.KeyCode.L then curveSawL = true end
+	if input.KeyCode == Enum.KeyCode.O then curveSawO = true end
+end)
+local curveInputChanged = UIS.InputChanged:Connect(function(input)
+	if curveLogging and input.UserInputType == Enum.UserInputType.MouseMovement then curveMoves += 1 end
+end)
 local shotPhase = "idle"
 local shotProtocolUntil = 0
 local lastPickupJump = -100
@@ -596,6 +615,14 @@ local function releaseCurve()
 end
 
 local function finishShotVisual()
+	if curveLogging then
+		curveLogging = false
+		curveStatus.Text = "Curve seen: L " .. tostring(curveSawL) .. " | O " .. tostring(curveSawO) .. " | mouse " .. tostring(curveMoves)
+	end
+	if curveSnapRestore then
+		if env.GoalSnipe == curveSnapRestore.instance then curveSnapRestore.instance.snapOn = curveSnapRestore.value end
+		curveSnapRestore = nil
+	end
 	if lobPowerRestore then
 		if env.GoalSnipe == lobPowerRestore.instance then lobPowerRestore.instance.powerOn = lobPowerRestore.value end
 		lobPowerRestore = nil
@@ -852,6 +879,30 @@ local function goalSideEscape(character, root, goal, goalSize)
 	return nil
 end
 
+-- Pull the carrying route toward the line between the two goals.
+local function centerLane(character, root, goal)
+	local mine = teamName(character)
+	local map = workspace:FindFirstChild("Map")
+	local data = map and map:FindFirstChild("Data")
+	local ownSide = mine
+	if invertGoal and ownSide then ownSide = ownSide == "Team1" and "Team2" or "Team1" end
+	local holder = ownSide and data and data:FindFirstChild(ownSide)
+	local ownGoal = holder and holder:FindFirstChild("Goal")
+	local ownPos
+	if ownGoal and ownGoal:IsA("BasePart") then ownPos = ownGoal.Position
+	elseif ownGoal and ownGoal:IsA("Model") then ownPos = ownGoal:GetPivot().Position end
+	if not ownPos then return nil end
+	local axis = flat(goal - ownPos)
+	if axis.Magnitude < 1 then return nil end
+	axis = axis.Unit
+	local lateral = Vector3.new(-axis.Z, 0, axis.X)
+	local offset = flat(root.Position - ownPos):Dot(lateral)
+	if math.abs(offset) < 12 then return nil end
+	local inward = -lateral * math.sign(offset)
+	local direction = axis * 0.7 + inward * math.clamp((math.abs(offset) - 8) / 18, 0.55, 1.4)
+	return direction.Magnitude > 0.01 and direction.Unit or nil
+end
+
 local function tryShot(goal, directShot, useLob, useCurve)
 	if chargingShot or shotHeld or os.clock() < nextShot or (not useLob and os.clock() - lastDodge < 0.6) then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
@@ -922,6 +973,11 @@ local function tryShot(goal, directShot, useLob, useCurve)
 			env.GoalSnipe.powerOn = false
 		end
 		if useCurve then
+			curveSawL, curveSawO, curveMoves, curveLogging = false, false, 0, true
+			if type(env.GoalSnipe) == "table" then
+				curveSnapRestore = {instance = env.GoalSnipe, value = env.GoalSnipe.snapOn}
+				env.GoalSnipe.snapOn = false
+			end
 			local camera = workspace.CurrentCamera
 			local goalCenter = character and opposingGoal(character)
 			if camera and goalCenter and shotAimTarget then
@@ -1010,7 +1066,9 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 2
 	local eye = camera.CFrame.Position
 	if (target - eye).Magnitude < 0.1 then return end
 	local aim = CFrame.lookAt(eye, target)
-	if shotPhase == "charge" then
+	if shotPhase == "charge" and shotIsCurve then
+		-- Leave camera input free while the mouse sweep is being applied.
+	elseif shotPhase == "charge" then
 		local t = math.clamp((os.clock() - shotStarted) / shotSpinTime, 0, 1)
 		camera.CFrame = aim * CFrame.Angles(0, t * math.pi * 2, 0)
 	else
@@ -1500,6 +1558,13 @@ local function playTick()
 
 	-- Feint briefly, then cut away when carrying near a defender.
 	local desired = delta.Unit
+	if carrying and mode ~= "MAKE SPACE" and mode ~= "LEAVE GOAL SIDE" and mode ~= "MAKE WAY TEST" then
+		local center = centerLane(character, root, goal)
+		if center then
+			local combined = desired * 0.3 + center * 0.7
+			if combined.Magnitude > 0.01 then desired = combined.Unit end
+		end
+	end
 	local nearest = math.huge
 	if carrying then
 		for _, other in ipairs(Players:GetPlayers()) do
@@ -1679,6 +1744,8 @@ local function stop()
 	table.clear(passCharges)
 	if sprint then pcall(sprint.SetUnlimitedStamina, sourceName, false) end
 	if keyConnection then keyConnection:Disconnect() end
+	curveInputBegan:Disconnect()
+	curveInputChanged:Disconnect()
 	if env.IllegalPanelStop == stop then env.IllegalPanelStop = nil end
 	gui:Destroy()
 end
