@@ -76,7 +76,7 @@ local playing = false
 local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
 local attackEvents, attacks, passCharges = {}, {}, {}
 local lastDodge = 0
-local pickupGuardUntil, previousBallOwner = 0, nil
+local pickupGuardUntil, pickupStaleUntil, lastPickupServerTime, previousBallOwner = 0, 0, 0, nil
 local prepareForSlideDodge
 
 local function getModule(path)
@@ -390,7 +390,9 @@ local function dodgeTick()
 				local threat = IS_SlideThreat(root, {root = otherRoot, character = other.Character}, now, IS_Tune.FireLead)
 				danger = threat ~= nil and os.clock() >= threat.fireAt
 			end
-			if danger and not attack.fired then
+			local prePickupAttack = playing and os.clock() < pickupStaleUntil
+				and type(attack.started) == "number" and attack.started <= lastPickupServerTime
+			if danger and not attack.fired and not prePickupAttack then
 				local ok, available = pcall(controls.IsAvailable, "Dribble")
 				if ok and available then
 					local made, input = pcall(controls.CreateInput, "Dribble")
@@ -628,7 +630,7 @@ local function opponentDodging(other)
 	local character = other and other.Character
 	if not character then return false end
 	for _, obj in ipairs({other, character}) do
-		for _, name in ipairs({"Dodging", "IsDodging", "Dribbling", "IsDribbling"}) do
+		for _, name in ipairs({"Dodging", "IsDodging"}) do
 			if obj:GetAttribute(name) == true then return true end
 		end
 	end
@@ -640,7 +642,9 @@ local function opponentDodging(other)
 			for _, track in ipairs(tracks) do
 				local anim = track.Animation
 				local name = ((anim and anim.Name) or track.Name or ""):lower()
-				if name:find("dodge", 1, true) or name:find("dribble", 1, true) then return true end
+				local movementLoop = name:find("idle", 1, true) or name:find("walk", 1, true)
+					or name:find("run", 1, true) or track.Looped
+				if not movementLoop and (name:find("dodge", 1, true) or name:find("dribble", 1, true)) then return true end
 			end
 		end
 	end
@@ -923,10 +927,8 @@ local function playTick()
 			nextDefensiveChoice = os.clock() + 0.12
 			if shotHeld then
 				mode = "DEFEND: CHARGING"
-			elseif closeAndFacing and not down and (stationary or (slideCooling and slideAge >= 0.22) or justRecovered) then
+			elseif closeAndFacing and not down and ((slideCooling and slideAge >= 0.22) or justRecovered) then
 				if tryDefensiveKick() then mode = "DEFEND: KICK" end
-			elseif stationary then
-				mode = "APPROACH FOR KICK"
 			elseif not slideCooling then
 				if not tryTackle(holder) then mode = "DEFEND: NO TACKLE" end
 			end
@@ -1205,6 +1207,8 @@ attackConnection = RunService.Heartbeat:Connect(function()
 			if ok then
 				if owner == player.UserId and previousBallOwner ~= player.UserId then
 					pickupGuardUntil = os.clock() + 0.15
+					pickupStaleUntil = os.clock() + 0.7
+					lastPickupServerTime = workspace:GetServerTimeNow()
 				end
 				previousBallOwner = owner
 			end
