@@ -74,7 +74,7 @@ end
 local RunService = game:GetService("RunService")
 local playing = false
 local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
-local attackEvents, attacks = {}, {}
+local attackEvents, attacks, passCharges = {}, {}, {}
 local lastDodge = 0
 local prepareForSlideDodge
 
@@ -112,7 +112,33 @@ local function connectAttacks()
 			local connection = remote.OnClientEvent:Connect(function(kind, userId, ...)
 				if not (dodgeEnabled or playing) or type(userId) ~= "number" then return end
 				local other = Players:GetPlayerByUserId(userId)
-				if not isOpponent(other) then return end
+				if not isOpponent(other) or type(kind) ~= "string" then return end
+				if kind == "KickChargeCanceled" or kind == "KickReleased" then passCharges[other] = nil end
+				if kind == "KickChargeStarted" then passCharges[other] = nil end
+				local passing = false
+				local passDirection
+				for i = 1, select("#", ...) do
+					local value = select(i, ...)
+					if type(value) == "string" then
+						local label = value:lower()
+						if label:find("pass", 1, true) or label:find("lob", 1, true) then passing = true end
+					elseif typeof(value) == "Vector3" and value.Magnitude > 0.95 and value.Magnitude < 1.05 then
+						local direction = flat(value)
+						if direction.Magnitude > 0.1 then passDirection = direction.Unit end
+					end
+				end
+				local kindLower = kind:lower()
+				local passStart = (kind == "KickChargeStarted" or kind == "KickChargeUpdated")
+					or ((kindLower:find("pass", 1, true) or kindLower:find("lob", 1, true))
+						and (kindLower:find("start", 1, true) or kindLower:find("charg", 1, true)))
+				if passStart and (passing or passCharges[other] ~= nil or kindLower:find("pass", 1, true) or kindLower:find("lob", 1, true)) then
+					local signal = passCharges[other] or {}
+					signal.seen = workspace:GetServerTimeNow()
+					signal.direction = passDirection or signal.direction
+					passCharges[other] = signal
+					attacks[other] = nil
+					return
+				end
 				if kind == "KickChargeCanceled" then
 					attacks[other] = nil
 					return
@@ -388,6 +414,7 @@ end
 local controllers, moveChar = nil, nil
 local lastMove = 0
 local lastContestJump = 0
+local nextFreeJump = os.clock() + math.random(6, 11)
 local recovering = {}
 local jukeUntil, jukeDirection = 0, nil
 local passSeen = {}
@@ -764,6 +791,20 @@ local function playTick()
 	if shotHeld and not chargingShot and (not enemyHas or opponentDodging(holder)) then releaseMouse() end
 	local goalVector = flat(goal - root.Position)
 	local forward = goalVector.Magnitude > 0.01 and goalVector.Unit or Vector3.new(0, 0, -1)
+	if carrying and not chargingShot and not shotHeld and goalVector.Magnitude > 50
+		and humanoid.FloorMaterial ~= Enum.Material.Air and os.clock() >= nextFreeJump then
+		local safe = true
+		if dodge and type(dodge.IsDribbling) == "function" then
+			local ok, active = pcall(dodge.IsDribbling)
+			if ok and active then safe = false end
+		end
+		for _, other in ipairs(Players:GetPlayers()) do
+			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if r and isOpponent(other) and flat(r.Position - root.Position).Magnitude < 18 then safe = false; break end
+		end
+		if safe then contestJump(humanoid) end
+		nextFreeJump = os.clock() + math.random(6, 11)
+	end
 	local target, mode
 	if carrying then
 		target, mode = goal, "CARRY"
@@ -823,7 +864,30 @@ local function playTick()
 				end
 			end
 		end
-		if enemyHas and opponentDodging(holder) then
+		local interceptPoint
+		local signal = enemyHas and passCharges[holder]
+		if signal and workspace:GetServerTimeNow() - signal.seen < 0.8 then
+			local holderRoot = holder.Character and holder.Character:FindFirstChild("HumanoidRootPart")
+			if holderRoot then
+				local direction = signal.direction or flat(holderRoot.CFrame.LookVector)
+				if direction.Magnitude > 0.1 then
+					direction = direction.Unit
+					local along = flat(root.Position - holderRoot.Position):Dot(direction)
+					local point = holderRoot.Position + direction * math.clamp(along, 4, 12)
+					if flat(point - root.Position).Magnitude <= 18 and along >= 0 then
+						interceptPoint = point
+					end
+				end
+			end
+		end
+		if interceptPoint then
+			target, mode = interceptPoint, "INTERCEPT PASS"
+			if flat(interceptPoint - root.Position).Magnitude <= 6
+				and humanoid.FloorMaterial ~= Enum.Material.Air and os.clock() - lastContestJump > 0.9 then
+				contestJump(humanoid)
+				lastContestJump = os.clock()
+			end
+		elseif enemyHas and opponentDodging(holder) then
 			mode = "WAIT: OPPONENT DODGE"
 			if shotHeld and not chargingShot then releaseMouse() end
 		elseif enemyHas and flat(ball - root.Position).Magnitude <= 7 and os.clock() >= nextDefensiveChoice then
@@ -841,13 +905,16 @@ local function playTick()
 			local closeAndFacing = holderRoot ~= nil and toward.Magnitude <= 3.0 and predicted.Magnitude <= 3.5
 				and toward.Magnitude > 0.01 and predicted.Magnitude > 0.01
 				and facing.Magnitude > 0.01 and facing.Unit:Dot(predicted.Unit) > 0.85
+			local stationary = holderRoot ~= nil and flat(holderRoot.AssemblyLinearVelocity).Magnitude < 1.2
 			local slideAge = os.clock() - lastTackle
 			local slideCooling = slideAge < 1.2
 			nextDefensiveChoice = os.clock() + 0.12
 			if shotHeld then
 				mode = "DEFEND: CHARGING"
-			elseif closeAndFacing and not down and ((slideCooling and slideAge >= 0.22) or justRecovered) then
+			elseif closeAndFacing and not down and (stationary or (slideCooling and slideAge >= 0.22) or justRecovered) then
 				if tryDefensiveKick() then mode = "DEFEND: KICK" end
+			elseif stationary then
+				mode = "APPROACH FOR KICK"
 			elseif not slideCooling then
 				if not tryTackle(holder) then mode = "DEFEND: NO TACKLE" end
 			end
@@ -1148,6 +1215,7 @@ local function stop()
 	if attackConnection then attackConnection:Disconnect() end
 	for _, connection in ipairs(attackEvents) do connection:Disconnect() end
 	table.clear(attacks)
+	table.clear(passCharges)
 	if sprint then pcall(sprint.SetUnlimitedStamina, sourceName, false) end
 	if keyConnection then keyConnection:Disconnect() end
 	if env.IllegalPanelStop == stop then env.IllegalPanelStop = nil end
