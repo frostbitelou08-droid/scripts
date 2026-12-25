@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "24"
+versionBox.Text = "25"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -879,8 +879,9 @@ local function goalSideEscape(character, root, goal, goalSize)
 	return nil
 end
 
--- Pull the carrying route toward the line between the two goals.
-local function centerLane(character, root, goal)
+-- Return to the central lane using the line between the actual match goals.
+local centerRecovery = false
+local function centerLaneTarget(character, root, goal)
 	local mine = teamName(character)
 	local map = workspace:FindFirstChild("Map")
 	local data = map and map:FindFirstChild("Data")
@@ -891,16 +892,24 @@ local function centerLane(character, root, goal)
 	local ownPos
 	if ownGoal and ownGoal:IsA("BasePart") then ownPos = ownGoal.Position
 	elseif ownGoal and ownGoal:IsA("Model") then ownPos = ownGoal:GetPivot().Position end
-	if not ownPos then return nil end
-	local axis = flat(goal - ownPos)
-	if axis.Magnitude < 1 then return nil end
-	axis = axis.Unit
+	if not ownPos then centerRecovery = false; return nil end
+	local field = flat(goal - ownPos)
+	local length = field.Magnitude
+	if length < 50 then centerRecovery = false; return nil end
+	local axis = field.Unit
 	local lateral = Vector3.new(-axis.Z, 0, axis.X)
-	local offset = flat(root.Position - ownPos):Dot(lateral)
-	if math.abs(offset) < 12 then return nil end
-	local inward = -lateral * math.sign(offset)
-	local direction = axis * 0.7 + inward * math.clamp((math.abs(offset) - 8) / 18, 0.55, 1.4)
-	return direction.Magnitude > 0.01 and direction.Unit or nil
+	local relative = flat(root.Position - ownPos)
+	local offset = relative:Dot(lateral)
+	-- Hysteresis keeps the bot from repeatedly reversing at the edge.
+	if centerRecovery then
+		if math.abs(offset) < 10 then centerRecovery = false end
+	elseif math.abs(offset) > 18 then
+		centerRecovery = true
+	end
+	if not centerRecovery then return nil end
+	local progress = math.clamp(relative:Dot(axis) + 8, 0, math.max(0, length - 32))
+	local destination = ownPos + axis * progress
+	return Vector3.new(destination.X, root.Position.Y, destination.Z)
 end
 
 local function tryShot(goal, directShot, useLob, useCurve)
@@ -1153,6 +1162,8 @@ local function playTick()
 		nextFreeJump = os.clock() + math.random(6, 11)
 	end
 	local target, mode
+	local centerTarget = carrying and centerLaneTarget(character, root, goal) or nil
+	if not carrying then centerRecovery = false end
 	if carrying then
 		target, mode = goal, "CARRY"
 		local sideEscapeTarget = goalSideEscape(character, root, goal, goalSize)
@@ -1314,6 +1325,9 @@ local function playTick()
 			target = sideEscapeTarget
 			mode = "LEAVE GOAL SIDE"
 		end
+		if centerTarget then
+			target, mode = centerTarget, "RETURN CENTER"
+		end
 	elseif teammateHas then
 		local toGoal = flat(goal - ball)
 		local attackDir = toGoal.Magnitude > 0.01 and toGoal.Unit or forward
@@ -1462,7 +1476,7 @@ local function playTick()
 			end
 		end
 	end
-	if carrying and not chargingShot then
+	if carrying and not chargingShot and not centerTarget then
 		for _, other in ipairs(Players:GetPlayers()) do
 			local rival = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
 			if rival and isOpponent(other) then
@@ -1497,7 +1511,7 @@ local function playTick()
 	else
 		table.clear(passSeen)
 	end
-	if carrying and not chargingShot then
+	if carrying and not chargingShot and not centerTarget then
 		local now, serverNow = os.clock(), workspace:GetServerTimeNow()
 		if now >= jukeUntil then
 			jukeDirection = nil
@@ -1558,13 +1572,7 @@ local function playTick()
 
 	-- Feint briefly, then cut away when carrying near a defender.
 	local desired = delta.Unit
-	if carrying and mode ~= "MAKE SPACE" and mode ~= "LEAVE GOAL SIDE" and mode ~= "MAKE WAY TEST" then
-		local center = centerLane(character, root, goal)
-		if center then
-			local combined = desired * 0.3 + center * 0.7
-			if combined.Magnitude > 0.01 then desired = combined.Unit end
-		end
-	end
+
 	local nearest = math.huge
 	if carrying then
 		for _, other in ipairs(Players:GetPlayers()) do
@@ -1587,12 +1595,12 @@ local function playTick()
 		dodgeCooling = ok and cooling == true
 	end
 	local passive = carrying and dodgeCooling and nearest < 15
-	if carrying and nearest < 19 and not passive and now >= nextFeint then
+	if carrying and not centerTarget and nearest < 19 and not passive and now >= nextFeint then
 		feintStart, nextFeint = now, now + 2.2 + math.random() * 0.8
 		feintSide = math.random(0, 1) == 0 and -1 or 1
 	end
 	local feint = 0
-	if carrying and not passive and nearest < 20 and feintStart > 0 then
+	if carrying and not centerTarget and not passive and nearest < 20 and feintStart > 0 then
 		local age = now - feintStart
 		if age < 0.18 then feint = feintSide * 0.8
 		elseif age < 0.60 then feint = -feintSide * 1.1 end
@@ -1618,7 +1626,7 @@ local function playTick()
 	end
 
 	local weave = 0
-	if carrying and not passive and delta.Magnitude > 18 then
+	if carrying and not centerTarget and not passive and delta.Magnitude > 18 then
 		weave = math.sin(now * 3.2) >= 0 and 0.22 or -0.22
 	end
 	for _, angle in ipairs({0, 0.22, -0.22, 0.45, -0.45, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45, 2.1, -2.1, math.pi}) do
