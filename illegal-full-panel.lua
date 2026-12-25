@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "17"
+versionBox.Text = "18"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -558,6 +558,7 @@ local shotProtocolUntil = 0
 local lastPickupJump = -100
 local pickupRunUntil, pickupRunDirection = 0, nil
 local shotHeld, shotMethod = false, nil
+local lobPowerRestore
 local shotKeyCode, shotVirtualKey = 0x4F, Enum.KeyCode.O
 local ignoreAutoOUntil = 0
 local function releaseMouse()
@@ -580,6 +581,10 @@ end
 local cameraConnection
 
 local function finishShotVisual()
+	if lobPowerRestore then
+		if env.GoalSnipe == lobPowerRestore.instance then lobPowerRestore.instance.powerOn = lobPowerRestore.value end
+		lobPowerRestore = nil
+	end
 	releaseFlick()
 	releaseMouse()
 	chargingShot = false
@@ -829,6 +834,10 @@ local function tryShot(goal, directShot, useLob)
 				end
 			end
 		end
+		if useLob and type(env.GoalSnipe) == "table" then
+			lobPowerRestore = {instance = env.GoalSnipe, value = env.GoalSnipe.powerOn}
+			env.GoalSnipe.powerOn = false
+		end
 		local pressed = false
 		shotKeyCode = useLob and 0x46 or 0x4F
 		shotVirtualKey = useLob and Enum.KeyCode.F or Enum.KeyCode.O
@@ -844,7 +853,13 @@ local function tryShot(goal, directShot, useLob)
 		shotHeld = true
 		shotPhase = "charge"
 		shotStarted = os.clock()
-		task.wait(useLob and 0.4 or 0.42)
+		local holdTime = 0.52
+		if useLob then
+			local r = character:FindFirstChild("HumanoidRootPart")
+			local distance = r and shotAimTarget and flat(shotAimTarget - r.Position).Magnitude or 58
+			holdTime = math.clamp(0.18 + distance * 0.0055, 0.22, 1.0)
+		end
+		task.wait(math.max(0.05, holdTime - 0.1))
 		if not valid() then return end
 		shotFinalizing = true
 		shotPhase = "snap"
