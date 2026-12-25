@@ -173,7 +173,7 @@ local function dodgeTick()
 		and type(constants.TotalMotionSeconds) == "number" then
 		for _, other in ipairs(Players:GetPlayers()) do
 			local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 16 then
+			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 20 then
 				local ok, untilTime = pcall(slide.GetSlidingUntil, other.Character)
 				if ok and type(untilTime) == "number" then
 					local age = now - (untilTime - constants.TotalMotionSeconds)
@@ -208,14 +208,14 @@ local function dodgeTick()
 				-- If the start event was missed, allow a nearby released kick.
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
-			elseif attack.kind == "slide" and distance <= 16 then
+			elseif attack.kind == "slide" and distance <= 20 then
 				local age = math.max(0, now - attack.started)
 				local attackerVelocity = flat(otherRoot.AssemblyLinearVelocity)
 				if not attack.direction and attackerVelocity.Magnitude >= 4 then direction = attackerVelocity.Unit end
 				local relative = attackerVelocity - flat(root.AssemblyLinearVelocity)
 				if relative.Magnitude > 1 then
-					local timeToClosest = math.clamp(offset:Dot(relative) / relative:Dot(relative), 0, 0.42)
-					if timeToClosest > 0 and (offset - relative * timeToClosest).Magnitude <= 5 then danger = true end
+					local timeToClosest = math.clamp(offset:Dot(relative) / relative:Dot(relative), 0, 0.55)
+					if timeToClosest > 0 and (offset - relative * timeToClosest).Magnitude <= 6.5 then danger = true end
 				end
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
@@ -223,11 +223,11 @@ local function dodgeTick()
 					local span = constants.HitboxSeconds
 					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
 						local beginAt = math.max(age, first)
-						local endAt = math.min(first + span, age + 0.42)
+						local endAt = math.min(first + span, age + 0.55)
 						local box = hitboxes and hitboxes.SlideTackle
 						local radius = 4.5
 						if type(box) == "table" and typeof(box.Size) == "Vector3" then
-							radius = math.clamp(math.max(box.Size.X, box.Size.Z) * 0.5 + 0.7, 3, 5.5)
+							radius = math.clamp(math.max(box.Size.X, box.Size.Z) * 0.5 + 1.4, 4, 6.5)
 						end
 						local okCurrent, currentTravel = pcall(slide.GetTravel, age)
 						if okCurrent and type(currentTravel) == "number" and endAt >= beginAt then
