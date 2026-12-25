@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "25"
+versionBox.Text = "26"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -1511,7 +1511,7 @@ local function playTick()
 	else
 		table.clear(passSeen)
 	end
-	if carrying and not chargingShot and not centerTarget then
+	if carrying and not chargingShot then
 		local now, serverNow = os.clock(), workspace:GetServerTimeNow()
 		if now >= jukeUntil then
 			jukeDirection = nil
@@ -1650,6 +1650,16 @@ local function playTick()
 					local projected = r.Position + flat(r.AssemblyLinearVelocity) * 0.3
 					local gap = flat(sample - projected).Magnitude
 					local currentGap = flat(root.Position - r.Position).Magnitude
+					-- Give the goalkeeper space while finding a route back to the middle.
+					if centerTarget and isGoalkeeper(other) then
+						local safeDistance = 22
+						if gap < safeDistance then
+							score -= (safeDistance - gap) * 4
+						end
+						if currentGap < safeDistance then
+							score += (gap - currentGap) * 2
+						end
+					end
 					if gap < 14 then
 						local weight = passive and 2.5 or 1.6
 						if currentGap < 7 then weight += 0.8 end
