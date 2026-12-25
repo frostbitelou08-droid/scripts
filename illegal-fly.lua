@@ -205,6 +205,8 @@ local S = {
   lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
   suspAt = 0, resumeAt = 0, gState = nil, airBytes = nil, airMask = nil, gHits = 0, airHits = 0, suspBtn = nil,
   srvCorr = 0, srvSnap = 0, srvEcho = 0, srvPos = nil, srvAt = 0, srvLines = {}, netLabel = nil,
+  rootFights = 0, maxGap = 0, srvSeq = 0, srvUse = 0, srvApplied = 0, srvEchoPos = nil,
+  teach = false, teachAt = 0, teachUntil = 0, teachJumps = 0, airTried = false,
 }
 
 local function setp(obj, prop, value)
@@ -293,6 +295,34 @@ local function getControllers()
   end)
   if ok and type(mod) == "table" then S.ctrl = mod end
   return S.ctrl
+end
+
+-- v13: undo a suspension / PlatformStand left behind by an earlier run so the game's
+-- controller move the character again (this was the "alt frozen as soon as the script
+-- loads, unfreezes when F is pressed" symptom).
+local function freeRig()
+  local root, hum = getRig()
+  if not root then return false end
+  local fixed = false
+  if hum and hum.PlatformStand == true then
+    pcall(function() hum.PlatformStand = false end)
+    fixed = true
+  end
+  local ctrl = getControllers()
+  if ctrl and type(ctrl.IsSuspended) == "function" then
+    local okQ, q = pcall(ctrl.IsSuspended, root.Parent)
+    if okQ and q and type(ctrl.Resume) == "function" then
+      pcall(ctrl.Resume, root.Parent)
+      fixed = true
+    end
+  end
+  if fixed and hum then
+    pcall(function()
+      if hum.FloorMaterial == Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Freefall)
+      else hum:ChangeState(Enum.HumanoidStateType.Running) end
+    end)
+  end
+  return fixed
 end
 
 local function scanMovers()
@@ -396,7 +426,7 @@ S.advanceNet = function(now)
   if not S.on or not S.pos then return end
   if not S.netPos then S.netPos = S.pos; S.netLast = now; return end
   local dt = now - (S.netLast or now)
-  if dt < 0.02 then return end
+  if dt < 0.004 then return end
   if dt > 0.25 then dt = 0.25 end
   S.netLast = now
   local delta = S.pos - S.netPos
@@ -464,7 +494,9 @@ local function pushUi(now)
   if now - S.lastUi < 0.1 then return end
   S.lastUi = now
   if S.status then
-    if S.on then
+    if S.teach then
+      S.status.Text = "learning air state - jump ..."
+    elseif S.on then
       if S.effective == "CTRL3D" then
         S.status.Text = string.format("FLY: ON (game ctrl)  y=%.0f  moves %d", S.pos and S.pos.Y or 0, S.drives)
       else
@@ -478,8 +510,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v12 %s w %d rev %d sync %d net %.0f corr %d pat %d self %d %s",
-        S.effective, S.writes, S.netReverts, S.netResync, S.netMax or 0, S.srvCorr, S.bufPatched, S.selfSent or 0,
+      S.diag.Text = string.format("v13 %s w %d fight %d gap %.1f net %.0f corr %d srv %d pat %d %s",
+        S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 60, S.srvCorr, S.srvApplied or 0, S.bufPatched,
         S.airMask and "air:y" or "air:no")
     else
       S.diag.Text = "off - press F or FLY"
@@ -560,10 +592,38 @@ local function steer(curPos, root, hum, now)
   return targetVel
 end
 
+local setFly
+
 local function step(dt)
   dt = math.clamp(dt or 0.016, 0.001, 0.1)
   if S.rec.on and S.recBtn then
     S.recBtn.Text = string.format("REC ... %.1fs", math.max(0, S.rec.untilAt - os.clock()))
+  end
+  -- v13: teach-jump - the air-state bytes only exist in the game's own (FLY off)
+  -- packets, and v12's manual jump step was never done. On the first F we jump
+  -- once for the user, collect ~1.1 s of packets, then fly automatically.
+  if S.teach and not S.on then
+    local nowT = os.clock()
+    local rootT, humT = getRig()
+    if humT then
+      local grounded = true
+      pcall(function() grounded = humT.FloorMaterial ~= Enum.Material.Air end)
+      if S.teachJumps == 0 and nowT - S.teachAt > 0.08 then
+        S.teachJumps = 1
+        pcall(function() humT.Jump = true end)
+        pcall(function() humT:ChangeState(Enum.HumanoidStateType.Jumping) end)
+      elseif S.teachJumps == 1 and grounded and nowT - S.teachAt > 0.7 then
+        S.teachJumps = 2
+        pcall(function() humT.Jump = true end)
+        pcall(function() humT:ChangeState(Enum.HumanoidStateType.Jumping) end)
+      end
+    end
+    if S.airMask or nowT >= (S.teachUntil or 0) then
+      S.teach = false
+      if not S.airMask then S.airTried = true end
+      setFly(true)
+    end
+    return
   end
   if not S.on then return end
   local root, hum = getRig()
@@ -612,31 +672,32 @@ local function step(dt)
   -- v10 stream: the root must stay where the stream (S.netPos) say. When the
   -- game yank it away the server disagree with our stream: resync there and
   -- slow the stream down so the next step is accepted.
+  -- v13: the root read-back is NOT the server's verdict. The server's copy of our
+  -- character arrive one round trip behind our stream, so on our own screen the
+  -- root alternate between our write (S.netPos) and that lagging copy. v10-v12
+  -- counted that as "the server rejected us" and dragged the stream back to the
+  -- root every other frame - so the stream never got anywhere (v12 scan:
+  -- reverts=172 on sent=342, netPos crawled 9 studs in 6 s) and the alt
+  -- teleported back and forth. Now the root read-back only feed a fight counter
+  -- (maxGap, shown in SCAN); only a real MovementCorrection addressed to our
+  -- character move the stream.
   if S.netPos then
     local gap = (root.Position - S.netPos).Magnitude
-    if gap > 30 then
-      S.netPos = root.Position
-      S.pos = root.Position
-      S.vel = ZERO
-      S.netLast = now
-    elseif gap > (1.2 + (S.netMax or 60) * 0.03) then
-      -- v12: the physics step alone move the root ~1 stud per frame at 60/s,
-      -- so only a really reverted root count
+    if gap > 1.5 then
       S.fights += 1
       S.netReverts += 1
-      S.netPos = root.Position
-      S.netLast = now
+      if gap > (S.maxGap or 0) then S.maxGap = gap end
     end
   end
-  if S.srvPos and S.netPos and (now - (S.srvAt or 0)) < 0.4 then
-    -- v12: resync the horizontal only - a server that still pin the y to the
-    -- ground must not undo our climb
-    local sd = Vector3.new(S.srvPos.X - S.netPos.X, 0, S.srvPos.Z - S.netPos.Z).Magnitude
-    if sd > 1.5 then
-      S.netResync += 1
-      S.netPos = Vector3.new(S.srvPos.X, S.netPos.Y, S.srvPos.Z)
+  if S.srvPos and S.netPos and S.srvSeq ~= S.srvUse and (now - (S.srvAt or 0)) < 0.4 then
+    -- horizontal only - a server that still pin the y to the ground must not undo our climb
+    S.srvUse = S.srvSeq
+    local oldNet = S.netPos
+    if (S.srvPos - oldNet).Magnitude > 0.75 then
+      S.srvApplied += 1
+      S.netPos = Vector3.new(S.srvPos.X, oldNet.Y, S.srvPos.Z)
+      S.pos = S.pos + (S.netPos - oldNet)
       S.netLast = now
-      if (S.netMax or 60) > 8 then S.netMax = math.max(8, (S.netMax or 60) * 0.85) end
     end
   end
 
@@ -659,6 +720,7 @@ local function step(dt)
   if mode == "SMALL" and S.vel.Magnitude > 30 then S.vel = S.vel.Unit * 30 end
 
   S.pos = S.pos + S.vel * dt
+  if S.vel == ZERO and S.netPos and (S.pos - S.netPos).Magnitude > 4 then S.pos = S.netPos end
   local gyP = S.groundY or -30
   if S.pos.Y < gyP then S.pos = Vector3.new(S.pos.X, gyP, S.pos.Z) end
   if S.pos.Y > 400 then S.pos = Vector3.new(S.pos.X, 400, S.pos.Z) end
@@ -1550,7 +1612,7 @@ local function scanSrvInbound(nm, packed)
   local corrMine = mine or (nm == "MovementCorrection" and not hasInst)
   if nm == "MovementCorrection" then
     S.srvCorr += 1
-    if pos and corrMine then S.srvPos, S.srvAt = pos, os.clock() end
+    if pos and corrMine then S.srvPos, S.srvAt, S.srvSeq = pos, os.clock(), (S.srvSeq or 0) + 1 end
     if #S.srvLines < 10 then
       local parts = {}
       for i = 1, math.min(packed.n, 6) do parts[i] = descSafe(packed[i]) end
@@ -1558,7 +1620,7 @@ local function scanSrvInbound(nm, packed)
     end
   elseif mine then
     if nm == "MovementSnapshot" then S.srvSnap += 1 elseif nm == "MovementUpdate" then S.srvEcho += 1 end
-    if pos then S.srvPos, S.srvAt = pos, os.clock() end
+    if pos then S.srvEchoPos = pos end
     if #S.srvLines < 10 then S.srvLines[#S.srvLines + 1] = nm .. " me pos=" .. (pos and tostring(pos) or "nil") end
   end
 end
@@ -1634,7 +1696,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v12 SCAN ===")
+  add("=== ILLEGAL FLY v13 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -1725,17 +1787,17 @@ local function doScan()
     table.sort(by)
     add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", ") .. " err=" .. tostring(S.sniffErr or "none") .. " inboundRemotes=" .. tostring(S.inboundHooked))
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
-  add("v12 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
+  add("v13 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
   local maskTxt = "none"
   if S.airMask then
     maskTxt = ""
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
-  add("v12 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
+  add("v13 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v12: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " reverts=" .. tostring(S.netReverts) .. " resync=" .. tostring(S.netResync) .. " sent=" .. tostring(S.netSent))
+    add("STREAM v13: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " sent=" .. tostring(S.netSent) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -1770,7 +1832,7 @@ end
 -- ===== toggle / stop =====
 local refreshUi
 
-local function setFly(on)
+setFly = function(on)
   on = on and true or false
   if S.on == on then return end
   if on then
@@ -1779,6 +1841,19 @@ local function setFly(on)
       if S.status then S.status.Text = "no character yet - spawn first" end
       return
     end
+    -- v13: the airborne state bytes only exist in the game's own packets while
+    -- FLY is off. Without them the server keep pinning y. So the first F jumps
+    -- once for the user, collects the packets, then fly automatically.
+    if (not S.airMask) and (not S.airTried) and (not S.teach) then
+      pcall(freeRig)
+      S.teach = true
+      S.teachAt = os.clock()
+      S.teachUntil = S.teachAt + 1.15
+      S.teachJumps = 0
+      if S.status then S.status.Text = "learning air state - jump ..." end
+      return
+    end
+    S.teach = false
     S.on = true
     initRig(root, hum)
   else
@@ -1893,7 +1968,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v12"
+  title.Text = "ILLEGAL FLY  v13"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -2170,6 +2245,13 @@ loadCfg()
 local okUi, errUi = pcall(buildUi)
 if not okUi then warn("[IllegalFly] UI error: " .. tostring(errUi)) end
 installSniff()
+-- v13: a previous run (or a stopped game controller) can leave the character's
+-- controller suspended - that is what made the alt stand frozen as soon as the
+-- script loaded. Free it on load, and again shortly after, while FLY is off.
+pcall(freeRig)
+if type(task) == "table" and task.delay then
+  task.delay(1.5, function() if not S.on and not S.teach then pcall(freeRig) end end)
+end
 
 connect(UIS.InputBegan, onInputBegan)
 connect(UIS.InputEnded, onInputEnded)
@@ -2183,11 +2265,15 @@ connect(RunService.Heartbeat, onHeartbeat)
 connect(LP.CharacterAdded, function()
   S.keys = {}
   S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite = nil, nil, nil, nil, nil, nil
+  S.teach = false
+  if type(task) == "table" and task.delay then
+    task.delay(0.6, function() if not S.on and not S.teach then pcall(freeRig) end end)
+  end
 end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v12 loaded: JUMP ONCE with FLY off (learns the air state - status shows air:y), then press F (or tap FLY) to fly"
+return "Illegal Fly v13 loaded: press F (or tap FLY) - it jumps once to learn the air state, then flies"
 
 
 
