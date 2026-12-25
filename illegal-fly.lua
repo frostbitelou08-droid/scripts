@@ -1,5 +1,24 @@
 --[[
-    Illegal Soccer - Fly v10  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v12  (Roblox / Delta executor, MuMu Player)
+
+    v12 (after the v11 SCAN): the alt was going half into the ground instead of
+    up. The scan showed why:
+      * AUTO BALL was chasing a ball parked ~2900 studs away (y = -32) - the
+        stream marched below the floor and the root was written into the ground
+        (netPos y 1.5 vs standing 3.92). Now a ball further than S.ballRange
+        (220 studs) is ignored, and nothing ever go below the standing ground
+        height S.groundY (target, stream and root write are all clamped).
+      * the state-byte learning never ran (gHits=0, airHits=0) because S.hum was
+        only set while flying, so the packets kept saying "on the ground". The
+        learning now find the humanoid from the root while FLY is off - jump
+        once with FLY off; status says "air:y" once learned.
+      * the server WAS sending MovementCorrection about us (17 of them, y=3.92)
+        but the code compared the Instance to the Player object, so mine=false
+        and the server position was never used. It now recognise our character /
+        player, read x,y,z straight from the correction, and resync only the
+        horizontal position (a server that pin the y must not undo the climb).
+      * revert detection tolerate the normal physics step (no more spurious
+        reverts at 60 studs/s).
 
     v11 (after the v10 SCAN): the patched packets DO reach the server - the main
     could see the alt slide around, but not go up: the server only trust the y
@@ -168,6 +187,7 @@ local S = {
   look = false,
   auto = true,
   hover = 2.5,
+  groundY = nil, ballRange = 220, ballDist = nil,
   mode = "AUTO",
   effective = "CFRAME",
   gui = nil, status = nil, diag = nil, flyBtn = nil, autoBtn = nil, lookBtn = nil, modeBtn = nil, spdLabel = nil, smLabel = nil,
@@ -345,6 +365,7 @@ local function writeRoot(withCf, withVel)
   local root = S.root
   local wp = S.netPos or S.pos
   if not root or not root.Parent or not wp then return end
+  if S.groundY and wp.Y < S.groundY then wp = Vector3.new(wp.X, S.groundY, wp.Z) end
   if withCf ~= false then
     local cfNew
     if S.rot then
@@ -388,6 +409,8 @@ S.advanceNet = function(now)
   else
     S.netPos = S.netPos + delta.Unit * lim
   end
+  local gyN = S.groundY
+  if gyN and S.netPos.Y < gyN then S.netPos = Vector3.new(S.netPos.X, gyN, S.netPos.Z) end
   S.netSent += 1
 end
 
@@ -411,6 +434,10 @@ local function initRig(root, hum)
   pcall(function() root:SetNetworkOwnershipAuto() end)
   pcall(function() root:SetNetworkOwner(LP) end)
   S.netPos = root.Position
+  do
+    local okG, gm = pcall(function() return hum and hum.FloorMaterial end)
+    if okG and gm and gm ~= Enum.Material.Air then S.groundY = root.Position.Y end
+  end
   S.netLast = os.clock()
   S.netReverts = 0
   S.netResync = 0
@@ -446,11 +473,12 @@ local function pushUi(now)
       if not S.airMask then S.status.Text = S.status.Text .. "  (jump once, FLY off)" end
     else
       S.status.Text = "FLY: OFF  [F]"
+      if not S.airMask then S.status.Text = S.status.Text .. "  - jump once first (learns air)" end
     end
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v11 %s w %d rev %d sync %d net %.0f corr %d pat %d self %d %s",
+      S.diag.Text = string.format("v12 %s w %d rev %d sync %d net %.0f corr %d pat %d self %d %s",
         S.effective, S.writes, S.netReverts, S.netResync, S.netMax or 0, S.srvCorr, S.bufPatched, S.selfSent or 0,
         S.airMask and "air:y" or "air:no")
     else
@@ -506,15 +534,26 @@ local function steer(curPos, root, hum, now)
       if vertical ~= 0 then targetVel = targetVel + Vector3.new(0, vertical * speed * 0.8, 0) end
     end
   elseif S.auto then
+    -- v12: only chase a ball that is actually near us (the lobby has a parked
+    -- ball thousands of studs away), and never aim below standing ground level
     local ball = getBall()
     if ball then
-      local bp = ball.Position
-      local target = Vector3.new(bp.X, bp.Y + S.hover, bp.Z)
-      local delta = target - curPos
-      local dist = delta.Magnitude
-      if dist > 0.35 then
-        local sp = math.min(speed * 1.15, dist * 7 + 6)
-        targetVel = delta.Unit * sp
+      local okB, bp = pcall(function() return ball.Position end)
+      if okB and bp then
+        local bd = (bp - curPos).Magnitude
+        S.ballDist = bd
+        if bd <= (S.ballRange or 220) then
+          local ty = bp.Y + S.hover
+          local gyA = S.groundY
+          if gyA and ty < gyA then ty = gyA end
+          local target = Vector3.new(bp.X, ty, bp.Z)
+          local delta = target - curPos
+          local dist = delta.Magnitude
+          if dist > 0.35 then
+            local sp = math.min(speed * 1.15, dist * 7 + 6)
+            targetVel = delta.Unit * sp
+          end
+        end
       end
     end
   end
@@ -580,7 +619,9 @@ local function step(dt)
       S.pos = root.Position
       S.vel = ZERO
       S.netLast = now
-    elseif gap > 1.2 then
+    elseif gap > (1.2 + (S.netMax or 60) * 0.03) then
+      -- v12: the physics step alone move the root ~1 stud per frame at 60/s,
+      -- so only a really reverted root count
       S.fights += 1
       S.netReverts += 1
       S.netPos = root.Position
@@ -588,10 +629,12 @@ local function step(dt)
     end
   end
   if S.srvPos and S.netPos and (now - (S.srvAt or 0)) < 0.4 then
-    local sd = (S.srvPos - S.netPos).Magnitude
+    -- v12: resync the horizontal only - a server that still pin the y to the
+    -- ground must not undo our climb
+    local sd = Vector3.new(S.srvPos.X - S.netPos.X, 0, S.srvPos.Z - S.netPos.Z).Magnitude
     if sd > 1.5 then
       S.netResync += 1
-      S.netPos = S.srvPos
+      S.netPos = Vector3.new(S.srvPos.X, S.netPos.Y, S.srvPos.Z)
       S.netLast = now
       if (S.netMax or 60) > 8 then S.netMax = math.max(8, (S.netMax or 60) * 0.85) end
     end
@@ -616,7 +659,8 @@ local function step(dt)
   if mode == "SMALL" and S.vel.Magnitude > 30 then S.vel = S.vel.Unit * 30 end
 
   S.pos = S.pos + S.vel * dt
-  if S.pos.Y < -30 then S.pos = Vector3.new(S.pos.X, -30, S.pos.Z) end
+  local gyP = S.groundY or -30
+  if S.pos.Y < gyP then S.pos = Vector3.new(S.pos.X, gyP, S.pos.Z) end
   if S.pos.Y > 400 then S.pos = Vector3.new(S.pos.X, 400, S.pos.Z) end
 
   local flatVel = Vector3.new(S.vel.X, 0, S.vel.Z)
@@ -1282,23 +1326,39 @@ local function capturePacket(nm, ...)
           local cp = {}
           for i = 1, #ctb do cp[i] = ctb[i] end
           S.lastBuf = cp
-          -- v11: learn the AIRBORNE state bytes (bytes 8-13) while FLY is off
-          if (not S.on) and #ctb >= 16 and S.hum then
-            local okF, fm = pcall(function() return S.hum.FloorMaterial end)
-            if okF then
-              local st = { ctb[9], ctb[10], ctb[11], ctb[12], ctb[13], ctb[14] }
-              if fm == Enum.Material.Air then
-                if S.gState then
-                  local mask, any = {}, false
-                  for i = 1, 6 do
-                    if st[i] ~= S.gState[i] then mask[i] = true; any = true end
-                  end
-                  S.airHits = (S.airHits or 0) + 1
-                  if any then S.airMask, S.airBytes = mask, st end
+          -- v12: learn the AIRBORNE state bytes (bytes 8-13) while FLY is off.
+          -- v11 never got here (S.hum was nil until flying started) - find the
+          -- humanoid from the root instead and remember the standing ground Y.
+          if (not S.on) and #ctb >= 16 then
+            local humL = S.hum
+            if not humL and root and root.Parent then
+              local okH, hh = pcall(function() return root.Parent:FindFirstChildOfClass("Humanoid") end)
+              if okH then humL = hh end
+            end
+            if humL then
+              local okF, fm = pcall(function() return humL.FloorMaterial end)
+              if okF then
+                local air = false
+                if fm ~= nil then
+                  air = (fm == Enum.Material.Air)
+                elseif capPos then
+                  air = (capPos.Y > (S.groundY or capPos.Y) + 1.0)
                 end
-              else
-                S.gState = st
-                S.gHits = (S.gHits or 0) + 1
+                local st = { ctb[9], ctb[10], ctb[11], ctb[12], ctb[13], ctb[14] }
+                if air then
+                  if S.gState then
+                    local mask, any = {}, false
+                    for i = 1, 6 do
+                      if st[i] ~= S.gState[i] then mask[i] = true; any = true end
+                    end
+                    S.airHits = (S.airHits or 0) + 1
+                    if any then S.airMask, S.airBytes = mask, st end
+                  end
+                else
+                  S.gState = st
+                  S.gHits = (S.gHits or 0) + 1
+                  if capPos then S.groundY = capPos.Y end
+                end
               end
             end
           end
@@ -1451,14 +1511,25 @@ local function recordInbound(nm, packed)
   S.inbound[#S.inbound + 1] = tostring(nm) .. " <- (" .. tostring(packed.n) .. "): " .. table.concat(parts, " | ")
 end
 
--- v10: what the SERVER say about us - corrections, snapshots, our own echo.
+-- v12: what the SERVER say about us - corrections, snapshots, our own echo.
+-- The v11 scan showed MovementCorrection arrives as (Character | x,y,z, r00..r22)
+-- for OUR character; v11 compared the Instance to the Player object so mine was
+-- always false and the server's position was never seen.
 local function scanSrvInbound(nm, packed)
   local mine = false
   local pos = nil
+  local ch = LP and LP.Character
+  local hasInst = false
   for i = 1, math.min(packed.n, 8) do
     local v = packed[i]
-    if v == LP then mine = true end
     local tv = typ(v)
+    if v == LP then mine = true; hasInst = true
+    elseif ch and v == ch then mine = true; hasInst = true
+    elseif tv == "Instance" then
+      hasInst = true
+      local okI, isMine = pcall(function() return ch ~= nil and (v == ch or v:IsDescendantOf(ch)) end)
+      if okI and isMine then mine = true end
+    end
     if tv == "buffer" then
       local tb = bytesOfBuf(v)
       if tb and #tb >= 8 then
@@ -1469,13 +1540,21 @@ local function scanSrvInbound(nm, packed)
       pos = v
     end
   end
+  -- MovementCorrection payload: Instance, then the CFrame components (x,y,z first)
+  if nm == "MovementCorrection" and (not pos) and packed.n >= 4 then
+    local a, b, c = packed[2], packed[3], packed[4]
+    if type(a) == "number" and type(b) == "number" and type(c) == "number" then
+      pos = Vector3.new(a, b, c)
+    end
+  end
+  local corrMine = mine or (nm == "MovementCorrection" and not hasInst)
   if nm == "MovementCorrection" then
     S.srvCorr += 1
-    if pos then S.srvPos, S.srvAt = pos, os.clock() end
+    if pos and corrMine then S.srvPos, S.srvAt = pos, os.clock() end
     if #S.srvLines < 10 then
       local parts = {}
       for i = 1, math.min(packed.n, 6) do parts[i] = descSafe(packed[i]) end
-      S.srvLines[#S.srvLines + 1] = "CORR mine=" .. tostring(mine) .. " pos=" .. (pos and tostring(pos) or "nil") .. " args=" .. table.concat(parts, " | ")
+      S.srvLines[#S.srvLines + 1] = "CORR mine=" .. tostring(corrMine) .. " pos=" .. (pos and tostring(pos) or "nil") .. " args=" .. table.concat(parts, " | ")
     end
   elseif mine then
     if nm == "MovementSnapshot" then S.srvSnap += 1 elseif nm == "MovementUpdate" then S.srvEcho += 1 end
@@ -1555,7 +1634,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v11 SCAN ===")
+  add("=== ILLEGAL FLY v12 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -1646,17 +1725,17 @@ local function doScan()
     table.sort(by)
     add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", ") .. " err=" .. tostring(S.sniffErr or "none") .. " inboundRemotes=" .. tostring(S.inboundHooked))
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
-  add("v11 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
+  add("v12 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
   local maskTxt = "none"
   if S.airMask then
     maskTxt = ""
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
-  add("v11 STATE: gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
+  add("v12 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v11: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " reverts=" .. tostring(S.netReverts) .. " resync=" .. tostring(S.netResync) .. " sent=" .. tostring(S.netSent))
+    add("STREAM v12: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " reverts=" .. tostring(S.netReverts) .. " resync=" .. tostring(S.netResync) .. " sent=" .. tostring(S.netSent))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -1814,7 +1893,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v11"
+  title.Text = "ILLEGAL FLY  v12"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -2108,7 +2187,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v11 loaded: jump once with FLY off (learns the air state), then press F (or tap FLY) to fly"
+return "Illegal Fly v12 loaded: JUMP ONCE with FLY off (learns the air state - status shows air:y), then press F (or tap FLY) to fly"
 
 
 
