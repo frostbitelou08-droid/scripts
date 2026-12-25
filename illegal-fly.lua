@@ -1,5 +1,19 @@
 --[[
-    Illegal Soccer - Fly v21  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v22  (Roblox / Delta executor, MuMu Player)
+
+    v22 (after the v21 SCAN - "pulls me back when I move forward or up"):
+      * THE STREAM WAS BEING PULLED BACK TO THE FLOOR BY OUR OWN GUARD. v21 scan:
+        rootPos y 1.96 (standing on the floor) vs netPos y 5.37 (stream/target),
+        rootFights 217 on sent 218, tp=7, corr=0. The local root never followed the
+        stream, so the v20 runaway guard (gap > 4 for 0.4 s -> stream = root)
+        fired every 0.4 s and dragged the whole flight back down to the ground.
+        Now the root is ANCHORED while flying (CFRAME/SMALL): physics and the
+        suspended controller cannot move it, writeRoot() still place it at the
+        stream every frame, and the server still get the position from the patched
+        MovementUpdate packet (not from the anchored part) - so nothing breaks on
+        other screens. The guard now only act on a real drift > 14 studs.
+      * While FLY is on the root is released (anchor off) on stop / unload.
+      * Diag + SCAN show anch=yes/no.
 
     v21 (after the v20 SCAN - the alt rose, then the game pulled it back down):
       * THE STREAM WAS CRAWLING AT 4 studs/s. v20's auto-slow cut netMax to 6 and
@@ -534,10 +548,13 @@ local function writeRoot(withCf, withVel)
       local ok, res = pcall(function() return CFrame.new(wp) end)
       if ok then cfNew = res end
     end
-    if root.Anchored then pcall(function() root.Anchored = false end) end
+    if S.anchorFly then
+      if not root.Anchored then pcall(function() root.Anchored = true end) end
+    elseif root.Anchored then
+      pcall(function() root.Anchored = false end)
+    end
     if cfNew then
-      -- v20: the rig is held together by BallSocketConstraints - setting only the
-      -- root.CFrame left the body behind and physics pulled the root back. Move the
+      -- v20: the rig is held together by BallSocketConstraints
       -- whole character model through the pivot instead.
       local charM = root.Parent
       local moved = false
@@ -674,6 +691,7 @@ local function initRig(root, hum)
     S.susp = applySusp(root, true)
   end
   S.suspAt = os.clock()
+  S.anchorFly = (S.mode ~= "VEL" and S.mode ~= "CTRL3D")
 end
 
 local function pushUi(now)
@@ -696,9 +714,9 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v21 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d %s",
+      S.diag.Text = string.format("v22 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d anch %s %s",
         S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 45, S.srvCorr, S.tpCount or 0, S.bufPatched,
-        S.pktMode or "FULL")
+        (S.anchorFly and root.Anchored) and "yes" or "no", S.pktMode or "AUTO")
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -866,6 +884,9 @@ local function step(dt)
   local mode = S.mode
   if mode == "AUTO" then mode = (S.autoSwitched and not S.send) and "CTRL3D" or "CFRAME" end
   S.effective = mode
+  -- v22: anchor the root while we drive it locally (CFRAME/SMALL) so neither physics
+  -- nor the game's controller can put it back on the floor.
+  S.anchorFly = (mode == "CFRAME" or mode == "SMALL")
 
   -- ---------- the game's own controller ----------
   if mode == "CTRL3D" then
@@ -913,10 +934,14 @@ local function step(dt)
       S.netReverts += 1
       if gap > (S.maxGap or 0) then S.maxGap = gap end
     end
-    -- v20 runaway guard: the local root did not follow the stream for 0.4 s ->
-    -- re-anchor the stream onto the root instead of flying off alone.
-    if gap > 4 then S.lockT = (S.lockT or 0) + dt else S.lockT = 0 end
-    if (S.lockT or 0) > 0.4 then
+    -- v22: the v20 guard (> 4 studs for 0.4 s -> re-anchor the stream onto the root)
+    -- was what PULLED THE FLIGHT BACK DOWN: the local root was stuck on the floor
+    -- 3.4 studs below the stream (v21 scan: root y 1.96 vs stream 5.37, rootFights
+    -- 217/218, tp=7), so the guard fired every 0.4 s and teleported the stream back
+    -- to the ground. The root now stay with the stream (anchored), so the guard
+    -- only act on a really big drift (> 14 studs = a faceoff teleport).
+    if gap > 14 then S.lockT = (S.lockT or 0) + dt else S.lockT = 0 end
+    if (S.lockT or 0) > 0.5 then
       S.lockT = 0
       S.tpCount = (S.tpCount or 0) + 1
       S.pos = root.Position
@@ -1000,7 +1025,11 @@ local function step(dt)
   end
 
   -- neutralize whatever the game uses to move the character (only when not gentle)
-  if root.Anchored then pcall(function() root.Anchored = false end) end
+  if S.anchorFly then
+    if not root.Anchored then pcall(function() root.Anchored = true end) end
+  elseif root.Anchored then
+    pcall(function() root.Anchored = false end)
+  end
   if not S.gentle then
     if now - S.moverScan > 0.4 then S.moverScan = now; scanMovers() end
     disableMovers()
@@ -1086,7 +1115,11 @@ local function onHeartbeat(dt)
   local root = S.root
   if root and root.Parent and S.pos then
     if S.effective == "CTRL3D" then return end
-    if root.Anchored then pcall(function() root.Anchored = false end) end
+    if S.anchorFly then
+      if not root.Anchored then pcall(function() root.Anchored = true end) end
+    elseif root.Anchored then
+      pcall(function() root.Anchored = false end)
+    end
     if S.effective == "VEL" then writeRoot(false, true) else writeRoot(true, true) end
     if S.effective ~= "VEL" and not S.gentle then disableMovers() end
   end
@@ -2138,11 +2171,11 @@ local function doScan()
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
   add("v18 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
-    add("PATCHST v21: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
+    add("PATCHST v22: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v21: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0))
+    add("STREAM v22: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0) .. " anch=" .. tostring(root and root.Anchored) .. "/" .. tostring(S.anchorFly))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -2237,6 +2270,7 @@ setFly = function(on)
         pcall(function() cm.Enabled = true end)
       end
     end) end
+    S.anchorFly = false
     S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite = nil, nil, nil, nil, nil, nil
     S.camOff = nil
   end
