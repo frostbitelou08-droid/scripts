@@ -488,62 +488,44 @@ local function tryDefensiveKick()
 	if ok then
 		shotHeld = true
 		lastDefensiveKick = os.clock()
-		task.delay(0.55, function() if not chargingShot then releaseMouse() end end)
+		task.delay(0.8, function() if not chargingShot then releaseMouse() end end)
 	end
 	return ok
 end
 
 local function tryShot(goal)
 	if chargingShot or shotHeld or os.clock() < nextShot then return false end
-	local character = player.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if not humanoid or humanoid.Health <= 0 then return false end
 	local pressed = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
-		pressed = pcall(keypress, 0x51)
-		if pressed then flickMethod = "executor" end
+		pressed = pcall(keypress, 0x4F)
+		if pressed then shotMethod = "executor" end
 	elseif vimOk and vim then
-		pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Q, false, game) end)
-		if pressed then flickMethod = "virtual" end
+		pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
+		if pressed then shotMethod = "virtual" end
 	end
 	if not pressed then return false end
-	flickHeld = true
+	shotHeld = true
 	shotToken += 1
 	local token = shotToken
 	chargingShot = true
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
-	task.delay(0.05, releaseFlick)
-	task.delay(0.10, function()
-		if alive and playing and token == shotToken and chargingShot and player.Character == character and humanoid.Health > 0 then humanoid.Jump = true end
-	end)
-	task.delay(0.12, function()
+	task.delay(0.65, function()
 		if not alive or not playing or token ~= shotToken or not chargingShot then return end
-		local ok = false
-		if type(keypress) == "function" and type(keyrelease) == "function" then
-			ok = pcall(keypress, 0x4F)
-			if ok then shotMethod = "executor" end
-		elseif vimOk and vim then
-			ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
-			if ok then shotMethod = "virtual" end
-		end
-		if not ok then finishShotVisual(); nextShot = os.clock() + 1; return end
-		shotHeld = true
-		task.delay(0.40, function()
-			if not alive or not playing or token ~= shotToken or not chargingShot then return end
-			local currentChar = player.Character
-			local currentGoal = currentChar and opposingGoal(currentChar, true) or goal
-			local currentCam = workspace.CurrentCamera
-			if currentGoal and currentCam then
-				local eye = currentCam.CFrame.Position
-				if (currentGoal - eye).Magnitude > 0.1 then currentCam.CFrame = CFrame.lookAt(eye, currentGoal) end
+		local character = player.Character
+		local currentGoal = character and opposingGoal(character, true) or goal
+		local currentCam = workspace.CurrentCamera
+		if currentGoal and currentCam then
+			local eye = currentCam.CFrame.Position
+			if (currentGoal - eye).Magnitude > 0.1 then
+				currentCam.CFrame = CFrame.lookAt(eye, currentGoal)
 			end
-			shotSnapUntil = os.clock() + 0.25
-			releaseMouse()
-			nextShot = os.clock() + 1.5
-			finishShotVisual()
-		end)
+		end
+		shotSnapUntil = os.clock() + 0.25
+		releaseMouse()
+		nextShot = os.clock() + 1.5
+		finishShotVisual()
 	end)
 	return true
 end
@@ -694,12 +676,21 @@ local function playTick()
 		end
 	end
 	local now = os.clock()
-	if carrying and nearest < 16 and now >= nextFeint then
+	local dodgeCooling = false
+	if controls and type(controls.GetCooldownRemaining) == "function" then
+		local ok, remaining = pcall(controls.GetCooldownRemaining, "Dribble")
+		dodgeCooling = ok and type(remaining) == "number" and remaining > 0.05
+	elseif controls and type(controls.IsOnCooldown) == "function" then
+		local ok, cooling = pcall(controls.IsOnCooldown, "Dribble")
+		dodgeCooling = ok and cooling == true
+	end
+	local passive = carrying and dodgeCooling and nearest < 15
+	if carrying and nearest < 16 and not passive and now >= nextFeint then
 		feintStart, nextFeint = now, now + 2.2 + math.random() * 0.8
 		feintSide = math.random(0, 1) == 0 and -1 or 1
 	end
 	local feint = 0
-	if carrying and nearest < 18 and feintStart > 0 then
+	if carrying and not passive and nearest < 18 and feintStart > 0 then
 		local age = now - feintStart
 		if age < 0.25 then feint = feintSide * 0.7
 		elseif age < 0.75 then feint = -feintSide * 0.9 end
@@ -708,14 +699,14 @@ local function playTick()
 	for _, angle in ipairs({0, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45, 2.1, -2.1, math.pi}) do
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
-		local score = candidate:Dot(desired) * 5
+		local score = candidate:Dot(desired) * (passive and 1.5 or 5)
 		if carrying then score += feint * angle * 4 end
 		for _, other in ipairs(Players:GetPlayers()) do
 			if isOpponent(other) and not (enemyHas and other == holder) then
 				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
 				if r then
 					local gap = flat(sample - r.Position).Magnitude
-					if gap < 12 then score -= (12 - gap) * 1.2 end
+					if gap < 12 then score -= (12 - gap) * (passive and 3 or 1.2) end
 				end
 			end
 		end
