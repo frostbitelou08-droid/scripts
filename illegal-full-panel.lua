@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "11"
+versionBox.Text = "12"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -937,11 +937,29 @@ local function playTick()
 	local target, mode
 	if carrying then
 		target, mode = goal, "CARRY"
+		-- Derive the field direction from both goals instead of relying on goal rotation.
+		local approachAxis, lateralOffset, goalDepth = nil, 0, 0
+		local mine = teamName(character)
+		local map = workspace:FindFirstChild("Map")
+		local data = map and map:FindFirstChild("Data")
+		local ownSide = mine and (mine == "Team1" and "Team1" or "Team2")
+		if invertGoal and ownSide then ownSide = ownSide == "Team1" and "Team2" or "Team1" end
+		local ownHolder = ownSide and data and data:FindFirstChild(ownSide)
+		local ownGoal = ownHolder and ownHolder:FindFirstChild("Goal")
+		local ownPosition
+		if ownGoal and ownGoal:IsA("BasePart") then ownPosition = ownGoal.Position
+		elseif ownGoal and ownGoal:IsA("Model") then ownPosition = ownGoal:GetPivot().Position end
+		if ownPosition then
+			local axis = flat(goal - ownPosition)
+			if axis.Magnitude > 1 then approachAxis = axis.Unit end
+		end
 		local goodAngle = true
-		if goalFrame and goalSize then
-			local localPos = goalFrame:PointToObjectSpace(root.Position)
-			local sideLimit = math.max(8, math.abs(localPos.Z) * 0.35)
-			goodAngle = math.abs(localPos.X) <= sideLimit and math.abs(localPos.Z) >= 20
+		if approachAxis then
+			local fromGoal = flat(root.Position - goal)
+			local lateral = Vector3.new(-approachAxis.Z, 0, approachAxis.X)
+			lateralOffset = fromGoal:Dot(lateral)
+			goalDepth = -fromGoal:Dot(approachAxis)
+			goodAngle = math.abs(lateralOffset) <= math.max(12, math.max(goalDepth, 0) * 0.55) and goalDepth > 10
 		end
 		local keeperClose, keeperDiving, keeperInLane, keeperRoot = false, false, false, nil
 		for _, other in ipairs(Players:GetPlayers()) do
@@ -973,7 +991,7 @@ local function playTick()
 			end
 		end
 		local shotTarget, shotClearance = nil, -math.huge
-		if goalVector.Magnitude >= 42 and goalVector.Magnitude <= 70 and goodAngle and goalFrame and goalSize then
+		if goalVector.Magnitude >= 38 and goalVector.Magnitude <= 75 and goodAngle and goalFrame and goalSize then
 			for _, side in ipairs({0}) do
 				local point = (goalFrame * CFrame.new(goalSize.X * side, goalSize.Y * 0.14, 0)).Position
 				local lane = flat(point - root.Position)
@@ -999,8 +1017,8 @@ local function playTick()
 		local keeperSpeed = keeperRoot and math.max(16, flat(keeperRoot.AssemblyLinearVelocity).Magnitude) or 0
 		local flickRisk = keeperRoot and not keeperDiving and keeperDist < (keeperSpeed * 1.5 + 13)
 		local keeperAway = not keeperRoot or keeperGoalDist > 32
-		local openShot = shotTarget and shotClearance >= 6 and (keeperAway or keeperDiving or not keeperClose)
-		local safeFlick = shotTarget and not flickRisk and not keeperClose and goalVector.Magnitude >= 42
+		local openShot = shotTarget and shotClearance >= 4.5 and (keeperAway or keeperDiving or not keeperClose)
+		local safeFlick = shotTarget and not flickRisk and not keeperClose and goalVector.Magnitude >= 38
 		if openShot and safeFlick and not chargingShot then
 			if tryShot(shotTarget, false, false) then
 				local direction = saferShotRun(character, root, goal)
@@ -1017,19 +1035,17 @@ local function playTick()
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
 		end
-		if not chargingShot and goalFrame and goalSize then
-			local localPos = goalFrame:PointToObjectSpace(root.Position)
-			local sideLimit = math.max(8, math.abs(localPos.Z) * 0.35)
-			if math.abs(localPos.X) > sideLimit or keeperClose or goalVector.Magnitude < 42 then
-				local sideSign = localPos.Z >= 0 and 1 or -1
-				local frontDistance = math.clamp(math.abs(localPos.Z), 48, 60)
-				local front = (goalFrame * CFrame.new(0, localPos.Y, sideSign * frontDistance)).Position
+		if not chargingShot and approachAxis and goalVector.Magnitude < 95 then
+			local lateral = Vector3.new(-approachAxis.Z, 0, approachAxis.X)
+			if not goodAngle or keeperClose or goalDepth < 38 then
+				local front = goal - approachAxis * 52
 				target = Vector3.new(front.X, root.Position.Y, front.Z)
 				mode = "FIND FRONT ANGLE"
-			elseif not openShot or flickRisk then
-				local retreat = flat(root.Position - goal)
-				if retreat.Magnitude > 0.1 then target = root.Position + retreat.Unit * 8 end
-				mode = "WAIT FOR OPENING"
+			elseif shotTarget and not openShot then
+				local sign = lateralOffset >= 0 and -1 or 1
+				local move = lateral * sign * 0.65 + approachAxis * 0.35
+				target = root.Position + move.Unit * 10
+				mode = "FIND OPENING"
 			end
 		end
 	elseif teammateHas then
