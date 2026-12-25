@@ -1185,9 +1185,9 @@ local function playTick()
 			end
 		end
 		local useLob = false
-		local useCurve = shotTarget and urgentLob
 		local keeperAway = keeperRootPart and flat(keeperRootPart.Position - goal).Magnitude > 32
 		local openGoal = shotTarget and (keeperAway or vacantGoal) and not opposingNearGoal and not uncertainTeamNearGoal and shotClearance >= 7
+		local useCurve = shotTarget and (urgentLob or openGoal)
 		local nearestDefender = math.huge
 		local flickThreat = false
 		for _, opponent in ipairs(Players:GetPlayers()) do
