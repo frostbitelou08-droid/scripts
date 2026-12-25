@@ -27,7 +27,14 @@ local function button(label, y)
 	Instance.new("UICorner", b)
 	return b
 end
-local toggle = button("Auto Dodge: OFF", 8)
+local toggle = Instance.new("TextLabel")
+toggle.Size = UDim2.new(1, -16, 0, 42)
+toggle.Position = UDim2.fromOffset(8, 8)
+toggle.BackgroundTransparency = 1
+ toggle.TextColor3 = Color3.new(1, 1, 1)
+toggle.TextSize = 15
+toggle.Text = "Assists starting..."
+toggle.Parent = panel
 local close = button("UNEXECUTE [H]", 60)
 -- Close-range opponent attack detection, based on the game's replicated Ball events.
 local RunService = game:GetService("RunService")
@@ -173,7 +180,36 @@ local function dodgeTick()
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
 			elseif attack.kind == "slide" then
-				danger = distance <= 6
+				-- Sample the game's active hit window, following the public auto-dribble approach.
+				local constants = slide.Constants
+				local age = math.max(0, now - attack.started)
+				if type(constants) == "table" and type(slide.GetTravel) == "function"
+					and type(constants.HitboxDelaySeconds) == "number" and type(constants.HitboxSeconds) == "number" then
+					local first = constants.HitboxDelaySeconds
+					local last = first + constants.HitboxSeconds
+					local box = hitboxes and hitboxes.SlideTackle
+					local half = box and typeof(box.Size) == "Vector3" and math.max(box.Size.X, box.Size.Z) * 0.5 or 3
+					local contact, qualify = half + 1.2, half + 5
+					local startAt = math.max(age, first)
+					local ok0, travelNow = pcall(slide.GetTravel, age)
+					if ok0 and type(travelNow) == "number" and startAt <= last then
+						local nearest, nearestTime, contactTime = distance, nil, nil
+						for i = 0, 12 do
+							local moment = startAt + (last - startAt) * i / 12
+							local ok1, travel = pcall(slide.GetTravel, moment)
+							if ok1 and type(travel) == "number" then
+								local enemy = flat(otherRoot.Position) + direction * math.max(0, travel - travelNow)
+								local mine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (moment - age)
+								local gap = (mine - enemy).Magnitude
+								if gap < nearest then nearest, nearestTime = gap, moment end
+								if not contactTime and gap <= contact then contactTime = moment end
+							end
+						end
+						local target = contactTime or (nearest <= qualify and nearestTime)
+						if distance <= contact + 2 then danger = true
+						elseif target and target - age <= 0.10 and age <= target + 0.06 then danger = true end
+					end
+				end
 			end
 			if danger and not attack.fired then
 				local ok, available = pcall(controls.IsAvailable, "Dribble")
@@ -199,24 +235,64 @@ end
 local function enable()
 	if getDodgeModules() then
 		dodgeEnabled = true
-		toggle.Text = "Auto Dodge: ON"
+		toggle.Text = "Dodge + tackle assist: ON"
 	else
-		toggle.Text = "Auto Dodge: unavailable"
+		toggle.Text = "Required modules unavailable"
 	end
 end
-toggle.Activated:Connect(function()
-	if dodgeEnabled then
-		dodgeEnabled = false
-		table.clear(attacks)
-		toggle.Text = "Auto Dodge: OFF"
-	else
-		enable()
+local vimOK, vim = pcall(game.GetService, game, "VirtualInputManager")
+local tackleHeld, tackleMethod, lastTackle = false, nil, 0
+local renderer
+local function releaseTackle()
+	if not tackleHeld then return end
+	if tackleMethod == "executor" then pcall(keyrelease, 0x45)
+	elseif tackleMethod == "virtual" and vimOK and vim then
+		pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
 	end
-end)
+	tackleHeld, tackleMethod = false, nil
+end
+local function tackleAssist()
+	if not alive or not dodgeEnabled or os.clock() - lastTackle < 1.2
+		or os.clock() - lastDodge < 0.65 or UIS:GetFocusedTextBox()
+		or UIS:IsKeyDown(Enum.KeyCode.E) then return end
+	if dodge and type(dodge.IsDribbling) == "function" then
+		local ok, active = pcall(dodge.IsDribbling)
+		if ok and active then return end
+	end
+	renderer = renderer or getModule("Client.Gameplay.Ball.Renderer")
+	if not renderer or type(renderer.GetOwnedUserId) ~= "function" then return end
+	local ok, owner = pcall(renderer.GetOwnedUserId)
+	local opponent = ok and type(owner) == "number" and Players:GetPlayerByUserId(owner)
+	if not opponent or not isOpponent(opponent) then return end
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local target = opponent.Character and opponent.Character:FindFirstChild("HumanoidRootPart")
+	if not root or not target or not humanoid or humanoid.Health <= 0 then return end
+	local offset = flat(target.Position + flat(target.AssemblyLinearVelocity) * 0.12 - root.Position)
+	local limit = slide.Constants and slide.Constants.TargetReachMaximumStuds
+	limit = type(limit) == "number" and math.clamp(limit, 3, 8) or 6
+	if offset.Magnitude < 0.1 or offset.Magnitude > limit then return end
+	local pressed = false
+	if type(keypress) == "function" and type(keyrelease) == "function" then
+		pressed = pcall(keypress, 0x45)
+		if pressed then tackleMethod = "executor" end
+	elseif vimOK and vim then
+		pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
+		if pressed then tackleMethod = "virtual" end
+	end
+	if pressed then
+		tackleHeld = true
+		lastTackle = os.clock()
+		task.delay(0.1, releaseTackle)
+		pcall(function() root.CFrame = CFrame.lookAt(root.Position, root.Position + offset.Unit) end)
+	end
+end
 attackConnection = RunService.Heartbeat:Connect(function()
 	if alive and dodgeEnabled then
 		local ok = pcall(dodgeTick)
-		if not ok then toggle.Text = "Auto Dodge: error" end
+		if not ok then toggle.Text = "Dodge error" end
+		pcall(tackleAssist)
 	end
 end)
 local keyConnection
@@ -224,6 +300,7 @@ local function stop()
 	if not alive then return end
 	alive = false
 	dodgeEnabled = false
+	releaseTackle()
 	if attackConnection then attackConnection:Disconnect() end
 	for _, c in ipairs(attackEvents) do c:Disconnect() end
 	table.clear(attacks)
