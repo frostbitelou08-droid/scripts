@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "9"
+versionBox.Text = "10"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -844,21 +844,11 @@ end
 
 local cameraBindName = "IllegalPanelShotCamera"
 RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 2, function()
-	if not alive or not playing or not chargingShot or shotPhase ~= "charge" then return end
+	if not alive or not playing or not chargingShot or (shotPhase ~= "charge" and shotPhase ~= "snap") then return end
 	local camera, target = workspace.CurrentCamera, shotAimTarget
 	if not camera or not target then return end
 	local eye = camera.CFrame.Position
-	if (target - eye).Magnitude < 0.1 then return end
-	local t = math.clamp((os.clock() - shotStarted) / 0.42, 0, 1)
-	local angle
-	if t < 0.55 then
-		angle = (t / 0.55) * math.pi * 2
-	elseif t < 0.78 then
-		angle = math.pi * 2 + ((t - 0.55) / 0.23) * math.pi
-	else
-		angle = math.pi * 3 - ((t - 0.78) / 0.22) * math.pi
-	end
-	camera.CFrame = CFrame.lookAt(eye, target) * CFrame.Angles(0, angle, 0)
+	if (target - eye).Magnitude > 0.1 then camera.CFrame = CFrame.lookAt(eye, target) end
 end)
 
 local function playTick()
@@ -976,8 +966,8 @@ local function playTick()
 		end
 		local shotTarget, shotClearance = nil, -math.huge
 		if goalVector.Magnitude >= 18 and goalVector.Magnitude <= 82 and goodAngle and goalFrame and goalSize then
-			for _, side in ipairs({0, -0.22, 0.22}) do
-				local point = (goalFrame * CFrame.new(goalSize.X * side, -goalSize.Y * 0.22, 0)).Position
+			for _, side in ipairs({0}) do
+				local point = (goalFrame * CFrame.new(goalSize.X * side, goalSize.Y * 0.14, 0)).Position
 				local lane = flat(point - root.Position)
 				local clearance = math.huge
 				if lane.Magnitude > 0.1 then
@@ -1003,8 +993,8 @@ local function playTick()
 		local keeperAway = not keeperRoot or keeperGoalDist > 32
 		local openShot = shotTarget and shotClearance >= 3.5 and (keeperAway or keeperDiving or not keeperClose)
 		local useLob = shotTarget and keeperDiving and keeperDist >= 12
-		local directShot = useLob or (openShot and (keeperAway or keeperDiving or flickRisk or goalVector.Magnitude < 42))
 		local safeFlick = shotTarget and not flickRisk and not keeperClose and goalVector.Magnitude >= 42
+		local directShot = useLob or (openShot and not safeFlick)
 		if shotTarget and (openShot or useLob) and (directShot or safeFlick) and not chargingShot then
 			if tryShot(shotTarget, directShot, useLob) then
 				local direction = saferShotRun(character, root, goal)
@@ -1339,7 +1329,7 @@ local function playTick()
 	end
 
 	local weave = 0
-	if carrying and not passive and delta.Magnitude > 18 then
+	if carrying and not passive and nearest < 18 and delta.Magnitude > 18 then
 		weave = math.sin(now * 3.2) >= 0 and 0.22 or -0.22
 	end
 	for _, angle in ipairs({0, 0.22, -0.22, 0.45, -0.45, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45, 2.1, -2.1, math.pi}) do
@@ -1496,7 +1486,7 @@ local ballisticOk = pcall(function()
 	local chunk = assert(loadstring(source))
 	chunk()
 	ballisticInstance = env.GoalSnipe
-	if ballisticInstance then ballisticInstance.chaos = false end
+	if ballisticInstance then ballisticInstance.chaos = false; ballisticInstance.spot = 4 end
 end)
 startAutoplay()
 if not ballisticOk or not ballisticInstance then playButton.Text = "Auto: ballistic load failed" end
