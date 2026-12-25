@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "19"
+versionBox.Text = "20"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -554,6 +554,7 @@ local shotAimTarget
 local flickBackDirection
 local shotRunDirection
 local shotFinalizing = false
+local shotIsLob = false
 local shotPhase = "idle"
 local shotProtocolUntil = 0
 local lastPickupJump = -100
@@ -590,6 +591,7 @@ local function finishShotVisual()
 	releaseMouse()
 	chargingShot = false
 	shotPhase = "idle"
+	shotIsLob = false
 	shotRunDirection = nil
 	flickBackDirection = nil
 	local cam = workspace.CurrentCamera
@@ -778,6 +780,63 @@ local function saferShotRun(character, root, goal)
 	return best
 end
 
+local function chooseFlickDirection(character, root, goal)
+	local toward = flat(goal - root.Position)
+	if toward.Magnitude < 0.1 then return nil end
+	local forward = toward.Unit
+	local side = Vector3.new(-forward.Z, 0, forward.X)
+	local choices = {side, -side}
+	if toward.Magnitude < 32 then table.insert(choices, -forward) end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignored = {character}
+	for _, other in ipairs(Players:GetPlayers()) do if other.Character then table.insert(ignored, other.Character) end end
+	params.FilterDescendantsInstances = ignored
+	local best, bestScore
+	for _, direction in ipairs(choices) do
+		local score = 0
+		local hit = workspace:Raycast(root.Position, direction * 10, params)
+		if hit and hit.Instance:IsA("BasePart") and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
+			score -= 60 * (1 - math.clamp(hit.Distance / 10, 0, 1))
+		end
+		for _, other in ipairs(Players:GetPlayers()) do
+			local rival = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if rival and isOpponent(other) then
+				local future = flat(root.Position + direction * 8 - rival.Position).Magnitude
+				score += math.min(future, 35) * 0.3
+			end
+		end
+		if not bestScore or score > bestScore then best, bestScore = direction, score end
+	end
+	return best
+end
+
+local function goalSideEscape(character, root, goal, goalSize)
+	local mine = teamName(character)
+	local data = workspace:FindFirstChild("Map")
+	data = data and data:FindFirstChild("Data")
+	local ownSide = mine
+	if invertGoal and ownSide then ownSide = ownSide == "Team1" and "Team2" or "Team1" end
+	local holder = ownSide and data and data:FindFirstChild(ownSide)
+	local ownGoal = holder and holder:FindFirstChild("Goal")
+	local ownPos
+	if ownGoal and ownGoal:IsA("BasePart") then ownPos = ownGoal.Position
+	elseif ownGoal and ownGoal:IsA("Model") then ownPos = ownGoal:GetPivot().Position end
+	if not ownPos then return nil end
+	local axis = flat(goal - ownPos)
+	if axis.Magnitude < 1 then return nil end
+	axis = axis.Unit
+	local offset = flat(root.Position - goal)
+	local depth = -offset:Dot(axis)
+	local lateral = Vector3.new(-axis.Z, 0, axis.X)
+	local width = goalSize and goalSize.X or 20
+	if depth < -4 or (depth < 18 and math.abs(offset:Dot(lateral)) > math.max(8, width * 0.4)) then
+		local escape = goal - axis * 32
+		return Vector3.new(escape.X, root.Position.Y, escape.Z)
+	end
+	return nil
+end
+
 local function tryShot(goal, directShot, useLob)
 	if chargingShot or shotHeld or os.clock() < nextShot or (not useLob and os.clock() - lastDodge < 0.6) then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
@@ -788,12 +847,17 @@ local function tryShot(goal, directShot, useLob)
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	if not humanoid or not root then return false end
+	if not directShot then
+		flickBackDirection = chooseFlickDirection(character, root, goal)
+		if not flickBackDirection then return false end
+	end
 	shotToken += 1
 	local token = shotToken
 	shotAimTarget = goal
 	env.FrostShotTarget = goal
 	chargingShot = true
 	shotFinalizing = false
+	shotIsLob = useLob == true
 	shotPhase = directShot and "charge" or "flick"
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
@@ -803,6 +867,12 @@ local function tryShot(goal, directShot, useLob)
 			return alive and playing and chargingShot and token == shotToken and player.Character == character
 		end
 		if not directShot then
+			if flickBackDirection then
+				local moving = pcall(controllers.SetMoveCommand, character, flickBackDirection)
+				if moving then moveChar, ownedMove = character, flickBackDirection; autoSprint(true) end
+				task.wait(0.08)
+				if not valid() then return end
+			end
 			local ok = false
 			if type(keypress) == "function" and type(keyrelease) == "function" then
 				ok = pcall(keypress, 0x51)
@@ -849,13 +919,14 @@ local function tryShot(goal, directShot, useLob)
 		shotHeld = true
 		shotPhase = "charge"
 		shotStarted = os.clock()
-		local holdTime = 0.52
+		local holdTime = 0.85
 		if useLob then
 			local r = character:FindFirstChild("HumanoidRootPart")
 			local distance = r and shotAimTarget and flat(shotAimTarget - r.Position).Magnitude or 58
 			holdTime = math.clamp(0.18 + distance * 0.0055, 0.22, 1.0)
 		end
-		task.wait(math.max(0.05, holdTime - 0.1))
+		local snapLead = useLob and 0.1 or 0.5
+		task.wait(math.max(0.05, holdTime - snapLead))
 		if not valid() then return end
 		shotFinalizing = true
 		shotPhase = "snap"
@@ -866,8 +937,8 @@ local function tryShot(goal, directShot, useLob)
 			local facing = Vector3.new(target.X, root.Position.Y, target.Z)
 			if (facing - root.Position).Magnitude > 0.1 then root.CFrame = CFrame.lookAt(root.Position, facing) end
 		end
-		-- Give the game a rendered frame of goal aim before releasing the shot.
-		task.wait(0.1)
+		-- Hold the goal-facing view through the final part of the charge.
+		task.wait(snapLead)
 		if not valid() then return end
 		shotProtocolUntil = os.clock() + 0.4
 		releaseMouse()
@@ -885,7 +956,14 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 2
 	local camera, target = workspace.CurrentCamera, shotAimTarget
 	if not camera or not target then return end
 	local eye = camera.CFrame.Position
-	if (target - eye).Magnitude > 0.1 then camera.CFrame = CFrame.lookAt(eye, target) end
+	if (target - eye).Magnitude < 0.1 then return end
+	local aim = CFrame.lookAt(eye, target)
+	if shotPhase == "charge" and not shotIsLob then
+		local t = math.clamp((os.clock() - shotStarted) / 0.35, 0, 1)
+		camera.CFrame = aim * CFrame.Angles(0, t * math.pi * 4, math.sin(t * math.pi * 4) * 0.35)
+	else
+		camera.CFrame = aim
+	end
 end)
 
 local function playTick()
@@ -904,8 +982,9 @@ local function playTick()
 	if not goal then stopMoving(); playButton.Text = "Auto: waiting for team"; return end
 	if chargingShot then
 		local direction = saferShotRun(character, root, goal)
+		if shotPhase == "flick" and flickBackDirection then direction = flickBackDirection end
 		local owner, ball, known = ballInfo()
-		if known and not owner and ball then
+		if shotPhase ~= "flick" and known and not owner and ball then
 			local towardBall = flat(ball - root.Position)
 			if towardBall.Magnitude > 1.5 and towardBall.Magnitude < 24 then
 				local blended = towardBall.Unit * 0.8 + (direction or towardBall.Unit) * 0.2
@@ -913,7 +992,7 @@ local function playTick()
 			end
 		end
 		if direction then
-			if shotRunDirection then
+			if shotRunDirection and shotPhase ~= "flick" then
 				local smooth = shotRunDirection:Lerp(direction, 0.15)
 				if smooth.Magnitude > 0.01 then direction = smooth.Unit end
 			end
@@ -966,6 +1045,7 @@ local function playTick()
 	local target, mode
 	if carrying then
 		target, mode = goal, "CARRY"
+		local sideEscapeTarget = goalSideEscape(character, root, goal, goalSize)
 		local goodAngle = true
 		if goalFrame and goalSize then
 			local localPos = goalFrame:PointToObjectSpace(root.Position)
@@ -1014,7 +1094,7 @@ local function playTick()
 		end
 		for _, other in ipairs(Players:GetPlayers()) do
 			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if r and isOpponent(other) and isGoalkeeper(other) and flat(r.Position - root.Position).Magnitude < 27 then
+			if r and isOpponent(other) and isGoalkeeper(other) and flat(r.Position - root.Position).Magnitude < 24 then
 				keeperClose = true
 				break
 			end
@@ -1065,7 +1145,7 @@ local function playTick()
 				nearestDefender = math.min(nearestDefender, distance)
 				local velocity = flat(rival.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
 				local predicted = (offset + velocity * 0.8).Magnitude
-				local safetyRange = isGoalkeeper(opponent) and 27 or 20
+				local safetyRange = isGoalkeeper(opponent) and 24 or 20
 				if distance < safetyRange or predicted < safetyRange then flickThreat = true end
 			end
 		end
@@ -1076,9 +1156,9 @@ local function playTick()
 		local readyToShoot = urgentLob or (heldFor >= (pressured and 0.35 or 0.9) and goodAngle and shotClearance >= requiredClearance)
 		local flickSafe = shotTarget and not keeperDiving and not keeperClose and not flickThreat
 			and goalVector.Magnitude >= 48 and shotClearance >= requiredClearance
-		if not makeWay and shotTarget and readyToShoot and (directShot or flickSafe) and not chargingShot then
+		if not makeWay and not sideEscapeTarget and shotTarget and readyToShoot and (directShot or flickSafe) and not chargingShot then
 			if tryShot(shotTarget, directShot, useLob) then
-				local direction = saferShotRun(character, root, goal)
+				local direction = flickBackDirection or saferShotRun(character, root, goal)
 				shotRunDirection = direction
 				if direction then
 					local ok = pcall(controllers.SetMoveCommand, character, direction)
@@ -1092,7 +1172,7 @@ local function playTick()
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
 		end
-		if (goalVector.Magnitude < 48 or keeperClose) and not keeperDiving and not chargingShot then
+		if (goalVector.Magnitude < 44 or keeperClose) and not keeperDiving and not chargingShot then
 			target = root.Position - forward * 14
 			mode = "MAKE SPACE"
 		elseif not goodAngle and goalVector.Magnitude < 85 and goalFrame then
@@ -1119,34 +1199,9 @@ local function playTick()
 			if move.Magnitude > 0.1 then target = root.Position + move.Unit * 14 end
 			mode = "MAKE WAY TEST"
 		end
-		-- Use the line between both goals to leave the sides or back of the net.
-		if not chargingShot and goalVector.Magnitude < 90 then
-			local mine = teamName(character)
-			local data = workspace:FindFirstChild("Map")
-			data = data and data:FindFirstChild("Data")
-			local ownSide = mine
-			if invertGoal and ownSide then ownSide = ownSide == "Team1" and "Team2" or "Team1" end
-			local holderSide = ownSide and data and data:FindFirstChild(ownSide)
-			local ownGoal = holderSide and holderSide:FindFirstChild("Goal")
-			local ownPos
-			if ownGoal and ownGoal:IsA("BasePart") then ownPos = ownGoal.Position
-			elseif ownGoal and ownGoal:IsA("Model") then ownPos = ownGoal:GetPivot().Position end
-			if ownPos then
-				local axis = flat(goal - ownPos)
-				if axis.Magnitude > 1 then
-					axis = axis.Unit
-					local offset = flat(root.Position - goal)
-					local depth = -offset:Dot(axis)
-					local lateral = Vector3.new(-axis.Z, 0, axis.X)
-					local sideDist = math.abs(offset:Dot(lateral))
-					local width = goalSize and goalSize.X or 20
-					if depth < 9 and sideDist > math.max(8, width * 0.4) then
-						local escape = goal - axis * 26
-						target = Vector3.new(escape.X, root.Position.Y, escape.Z)
-						mode = "LEAVE GOAL SIDE"
-					end
-				end
-			end
+		if sideEscapeTarget and not chargingShot then
+			target = sideEscapeTarget
+			mode = "LEAVE GOAL SIDE"
 		end
 	elseif teammateHas then
 		local toGoal = flat(goal - ball)
