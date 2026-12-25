@@ -354,9 +354,19 @@ local function releaseMouse()
 	end
 	shotHeld, shotMethod = false, nil
 end
+local flickHeld, flickMethod = false, nil
+local function releaseFlick()
+	if not flickHeld then return end
+	if flickMethod == "executor" then pcall(keyrelease, 0x51)
+	elseif flickMethod == "virtual" and vimOk and vim then
+		pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Q, false, game) end)
+	end
+	flickHeld, flickMethod = false, nil
+end
 local cameraConnection
 
 local function finishShotVisual()
+	releaseFlick()
 	releaseMouse()
 	chargingShot = false
 	local cam = workspace.CurrentCamera
@@ -485,37 +495,53 @@ end
 
 local function tryShot(goal)
 	if chargingShot or shotHeld or os.clock() < nextShot then return false end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then return false end
 	local pressed = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
-		pressed = pcall(keypress, 0x4F)
-		if pressed then shotMethod = "executor" end
+		pressed = pcall(keypress, 0x51)
+		if pressed then flickMethod = "executor" end
 	elseif vimOk and vim then
-		pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
-		if pressed then shotMethod = "virtual" end
+		pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Q, false, game) end)
+		if pressed then flickMethod = "virtual" end
 	end
 	if not pressed then return false end
-	shotHeld = true
+	flickHeld = true
 	shotToken += 1
 	local token = shotToken
 	chargingShot = true
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
-	task.delay(0.65, function()
+	humanoid.Jump = true
+	task.delay(0.05, releaseFlick)
+	task.delay(0.08, function()
 		if not alive or not playing or token ~= shotToken or not chargingShot then return end
-		local character = player.Character
-		local currentGoal = character and opposingGoal(character, true) or goal
-		local currentCam = workspace.CurrentCamera
-		if currentGoal and currentCam then
-			local eye = currentCam.CFrame.Position
-			if (currentGoal - eye).Magnitude > 0.1 then
-				currentCam.CFrame = CFrame.lookAt(eye, currentGoal)
-			end
+		local ok = false
+		if type(keypress) == "function" and type(keyrelease) == "function" then
+			ok = pcall(keypress, 0x4F)
+			if ok then shotMethod = "executor" end
+		elseif vimOk and vim then
+			ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
+			if ok then shotMethod = "virtual" end
 		end
-		shotSnapUntil = os.clock() + 0.25
-		releaseMouse()
-		nextShot = os.clock() + 1.5
-		finishShotVisual()
+		if not ok then finishShotVisual(); nextShot = os.clock() + 1; return end
+		shotHeld = true
+		task.delay(0.65, function()
+			if not alive or not playing or token ~= shotToken or not chargingShot then return end
+			local currentChar = player.Character
+			local currentGoal = currentChar and opposingGoal(currentChar, true) or goal
+			local currentCam = workspace.CurrentCamera
+			if currentGoal and currentCam then
+				local eye = currentCam.CFrame.Position
+				if (currentGoal - eye).Magnitude > 0.1 then currentCam.CFrame = CFrame.lookAt(eye, currentGoal) end
+			end
+			shotSnapUntil = os.clock() + 0.25
+			releaseMouse()
+			nextShot = os.clock() + 1.5
+			finishShotVisual()
+		end)
 	end)
 	return true
 end
