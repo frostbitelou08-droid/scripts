@@ -76,6 +76,7 @@ local playing = false
 local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
 local attackEvents, attacks, passCharges = {}, {}, {}
 local lastDodge = 0
+local pickupGuardUntil, previousBallOwner = 0, nil
 local prepareForSlideDodge
 
 local function getModule(path)
@@ -332,7 +333,7 @@ end
 
 
 local function dodgeTick()
-	if not (dodgeEnabled or playing) or os.clock() - lastDodge < 0.4 then return end
+	if not (dodgeEnabled or playing) or os.clock() - lastDodge < 0.4 or os.clock() < pickupGuardUntil then return end
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -575,6 +576,15 @@ local function ballInfo()
 	return owner, position, position ~= nil
 end
 
+local matchSettings
+local function isGoalkeeper(actor)
+	if not actor or not actor.Character then return false end
+	matchSettings = matchSettings or getModule("Modules.Gameplay.MatchSettings")
+	if not matchSettings or type(matchSettings.IsGoalkeeperCharacter) ~= "function" then return false end
+	local ok, result = pcall(matchSettings.IsGoalkeeperCharacter, actor.Character)
+	return ok and result == true
+end
+
 local function makeInput(action)
 	if not controls or type(controls.CreateInput) ~= "function" then return nil end
 	if type(controls.IsAvailable) == "function" then
@@ -638,22 +648,13 @@ local function opponentDodging(other)
 end
 
 local function tryTackle(targetPlayer)
-	if shotHeld or chargingShot then return false end
+	if shotHeld or chargingShot or (targetPlayer and opponentDodging(targetPlayer)) then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
 		if ok and active then return true end
 	end
 	if os.clock() - lastDodge < 0.65 then return true end
 	if os.clock() - lastTackle < 1.2 then return true end
-	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local target = targetPlayer and targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart")
-	if not root or not target or not isOpponent(targetPlayer) or opponentDodging(targetPlayer) then return false end
-	local offset = flat(target.Position + flat(target.AssemblyLinearVelocity) * 0.12 - root.Position)
-	local maxReach = slide and slide.Constants and slide.Constants.TargetReachMaximumStuds
-	maxReach = type(maxReach) == "number" and math.clamp(maxReach, 3, 8) or 6
-	if offset.Magnitude < 0.1 or offset.Magnitude > maxReach then return false end
-	pcall(function() root.CFrame = CFrame.lookAt(root.Position, root.Position + offset.Unit) end)
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 		ok = pcall(keypress, 0x45)
@@ -833,6 +834,18 @@ local function playTick()
 			end
 		end
 		target, mode = leftScore >= rightScore and left or right, "OPEN"
+	elseif enemyHas and isGoalkeeper(holder) then
+		local nearest, distance = nil, math.huge
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= holder and isOpponent(other) and not isGoalkeeper(other) then
+				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+				if r then
+					local d = flat(r.Position - root.Position).Magnitude
+					if d < distance then nearest, distance = r, d end
+				end
+			end
+		end
+		target, mode = nearest and nearest.Position or root.Position, nearest and "MARK PLAYER" or "WAIT FOR PLAYER"
 	else
 		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
 		if not owner and flat(ball - root.Position).Magnitude < 14 then
@@ -899,12 +912,11 @@ local function playTick()
 			local holderHumanoid = holder and holder.Character and holder.Character:FindFirstChildOfClass("Humanoid")
 			local state = holderHumanoid and holderHumanoid:GetState()
 			local down = state == Enum.HumanoidStateType.Ragdoll or state == Enum.HumanoidStateType.FallingDown
-				or state == Enum.HumanoidStateType.Physics
 			if down then recovering[holder] = os.clock() end
 			local justRecovered = recovering[holder] and not down and os.clock() - recovering[holder] < 0.6
-			local closeAndFacing = holderRoot ~= nil and toward.Magnitude <= 3.0 and predicted.Magnitude <= 3.5
+			local closeAndFacing = holderRoot ~= nil and toward.Magnitude <= 4.0 and predicted.Magnitude <= 4.5
 				and toward.Magnitude > 0.01 and predicted.Magnitude > 0.01
-				and facing.Magnitude > 0.01 and facing.Unit:Dot(predicted.Unit) > 0.85
+				and facing.Magnitude > 0.01 and facing.Unit:Dot(predicted.Unit) > 0.75
 			local stationary = holderRoot ~= nil and flat(holderRoot.AssemblyLinearVelocity).Magnitude < 1.2
 			local slideAge = os.clock() - lastTackle
 			local slideCooling = slideAge < 1.2
@@ -1057,7 +1069,7 @@ local function playTick()
 		return
 	end
 	local delta = flat(target - root.Position)
-	local stopDistance = teammateHas and 4 or (carrying and 2 or ((shotHeld and enemyHas) and 1.2 or 3))
+	local stopDistance = teammateHas and 4 or (carrying and 2 or (enemyHas and 1.5 or 3))
 	if delta.Magnitude <= stopDistance then stopMoving(); return end
 
 	-- Feint briefly, then cut away when carrying near a defender.
@@ -1186,6 +1198,18 @@ if RunService.PreSimulation then
 	simulationMoveConnection = RunService.PreSimulation:Connect(reapplyMove)
 end
 attackConnection = RunService.Heartbeat:Connect(function()
+	if alive and playing then
+		renderer = renderer or getModule("Client.Gameplay.Ball.Renderer")
+		if renderer and type(renderer.GetOwnedUserId) == "function" then
+			local ok, owner = pcall(renderer.GetOwnedUserId)
+			if ok then
+				if owner == player.UserId and previousBallOwner ~= player.UserId then
+					pickupGuardUntil = os.clock() + 0.15
+				end
+				previousBallOwner = owner
+			end
+		end
+	end
 	if alive and (dodgeEnabled or playing) and dodge and controls and slide and teams then pcall(dodgeTick) end
 	if alive and playing then
 		local ok, err = pcall(playTick)
