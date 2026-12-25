@@ -448,6 +448,7 @@ end
 local controllers, moveChar = nil, nil
 local lastMove = 0
 local lastContestJump = 0
+local autoJumpEnabled = false -- Temporary isolation test for unexpected dribbles.
 local nextFreeJump = os.clock() + math.random(6, 11)
 local recovering = {}
 local jukeUntil, jukeDirection = 0, nil
@@ -464,7 +465,7 @@ local function releaseJump()
 	jumpHeld, jumpMethod = false, nil
 end
 local function contestJump(humanoid)
-	if jumpHeld then return end
+	if not autoJumpEnabled or jumpHeld then return end
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 		traceInput("sent Space")
@@ -837,7 +838,7 @@ local function playTick()
 	if shotHeld and not chargingShot and (not enemyHas or opponentDodging(holder)) then releaseMouse() end
 	local goalVector = flat(goal - root.Position)
 	local forward = goalVector.Magnitude > 0.01 and goalVector.Unit or Vector3.new(0, 0, -1)
-	if carrying and not chargingShot and not shotHeld and goalVector.Magnitude > 50
+	if autoJumpEnabled and carrying and not chargingShot and not shotHeld and goalVector.Magnitude > 50
 		and humanoid.FloorMaterial ~= Enum.Material.Air and os.clock() >= nextFreeJump then
 		local safe = true
 		if dodge and type(dodge.IsDribbling) == "function" then
@@ -915,7 +916,7 @@ local function playTick()
 					and not opponentDodging(nearestOpponent) and os.clock() - lastTackle >= 1.2 then
 					tryTackle(nearestOpponent)
 					mode = "CONTEST: SLIDE"
-				elseif os.clock() - lastContestJump > 1 then
+				elseif autoJumpEnabled and os.clock() - lastContestJump > 1 then
 					contestJump(humanoid)
 					lastContestJump = os.clock()
 					mode = "CONTEST: JUMP"
@@ -940,7 +941,7 @@ local function playTick()
 		end
 		if interceptPoint then
 			target, mode = interceptPoint, "INTERCEPT PASS"
-			if flat(interceptPoint - root.Position).Magnitude <= 6
+			if autoJumpEnabled and flat(interceptPoint - root.Position).Magnitude <= 6
 				and humanoid.FloorMaterial ~= Enum.Material.Air and os.clock() - lastContestJump > 0.9 then
 				contestJump(humanoid)
 				lastContestJump = os.clock()
