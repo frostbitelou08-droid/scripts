@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "4"
+versionBox.Text = "5"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -442,7 +442,7 @@ local function releaseJump()
 	end
 	jumpHeld, jumpMethod = false, nil
 end
-local function contestJump(humanoid, deliberate)
+local function contestJump(humanoid, deliberate, holdTime)
 	if (not autoJumpEnabled and not deliberate) or jumpHeld then return end
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
@@ -454,7 +454,7 @@ local function contestJump(humanoid, deliberate)
 		ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
 		if ok then jumpMethod = "virtual" end
 	end
-	if ok then jumpHeld = true; task.delay(0.08, releaseJump)
+	if ok then jumpHeld = true; task.delay(holdTime or 0.08, releaseJump)
 	else humanoid.Jump = true end
 end
 local renderMoveConnection, simulationMoveConnection
@@ -755,13 +755,13 @@ local function tryShot(goal)
 			if ok then flickMethod = "virtual" end
 		end
 		if ok then flickHeld = true end
-		task.wait(0.1)
+		task.wait(0.117)
 		releaseFlick()
-		task.wait(0.3)
+		task.wait(0.9)
 		if not valid() then return end
 		shotPhase = "jump"
-		contestJump(humanoid, true)
-		task.wait(0.3)
+		contestJump(humanoid, true, 0.176)
+		task.wait(0.068)
 		if not valid() then return end
 		local pressed = false
 		ignoreAutoOUntil = os.clock() + 0.25
@@ -775,7 +775,7 @@ local function tryShot(goal)
 		if not pressed then finishShotVisual(); nextShot = os.clock() + 1; return end
 		shotHeld = true
 		shotPhase = "charge"
-		task.wait(0.55)
+		task.wait(0.42)
 		if not valid() then return end
 		shotFinalizing = true
 		shotPhase = "snap"
@@ -937,23 +937,6 @@ local function playTick()
 	else
 		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
 		if not owner and flat(ball - root.Position).Magnitude < 14 then
-			local pickupDistance = flat(ball - root.Position).Magnitude
-			local toBall = flat(ball - root.Position)
-			local closingSpeed = toBall.Magnitude > 0.1 and math.max(0, flat(root.AssemblyLinearVelocity):Dot(toBall.Unit)) or 0
-			local jumpDistance = math.clamp(4.0 + closingSpeed * 0.065, 4.4, 6.8)
-			if pickupDistance > 3 and pickupDistance <= jumpDistance and os.clock() - lastPickupJump > 3
-				and humanoid.FloorMaterial ~= Enum.Material.Air then
-				lastPickupJump = os.clock()
-				pickupRunDirection = toBall.Magnitude > 0.1 and toBall.Unit or nil
-				pickupRunUntil = os.clock() + 0.9
-				if pickupRunDirection then
-					local ok = pcall(controllers.SetMoveCommand, character, pickupRunDirection)
-					if ok then moveChar, ownedMove = character, pickupRunDirection; autoSprint(true) end
-				end
-				contestJump(humanoid, true)
-				playButton.Text = "Auto: PICKUP JUMP"
-				return
-			end
 			local nearestOpponent, nearestDistance = nil, math.huge
 			for _, other in ipairs(Players:GetPlayers()) do
 				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
