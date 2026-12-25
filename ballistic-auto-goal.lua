@@ -196,13 +196,25 @@ end
 --  AIMING
 -- =====================================================================
 local function keeper(goal)
-	local best, dist = nil, 1e9
-	for _, p in ipairs(PLRS:GetPlayers()) do
-		if p ~= LP and p.Team ~= LP.Team then
-			local r = getRoot(p.Character)
-			if r then
-				local d = (r.Position - goal.Position).Magnitude
-				if d < dist then best, dist = r, d end
+	local best, closest = nil, math.huge
+	for _, player in ipairs(PLRS:GetPlayers()) do
+		if player ~= LP then
+			local root = getRoot(player.Character)
+			local theirSide
+			if S.teams and type(S.teams.GetCharacterTeamName) == "function" and player.Character then
+				local ok, label = pcall(S.teams.GetCharacterTeamName, player.Character)
+				if ok then theirSide = sideForLabel(label) end
+			end
+			local enemy = theirSide and S.roundSide and theirSide == S.roundSide
+			if not theirSide and player.Team and LP.Team then
+				enemy = player.Team ~= LP.Team
+			end
+			if root and enemy then
+				local distance = (root.Position - goal.Position).Magnitude
+				local limit = math.max(goal.Size.X, goal.Size.Y) + 25
+				if distance < closest and distance <= limit then
+					best, closest = root, distance
+				end
 			end
 		end
 	end
@@ -214,24 +226,33 @@ local function spotSide(goal)
 	if mode == "LEFT" then return -1 end
 	if mode == "RIGHT" then return 1 end
 	if mode == "CENTER" then return 0 end
-	-- AUTO: pick the side away from the keeper
 	local k = keeper(goal)
-	if k then
-		local lx = goal.CFrame:PointToObjectSpace(k.Position).X
-		if lx > 0 then return -1 end
-		return 1
-	end
-	return math.random() > 0.5 and 1 or -1
+	if not k then return 0 end
+	local localKeeper = goal.CFrame:PointToObjectSpace(k.Position)
+	return localKeeper.X >= 0 and -1 or 1
 end
 
 local function pointOn(goal, side)
-	-- aim INSIDE the mouth: pulled in from the posts, and LOW under the bar
 	local halfW = math.max(goal.Size.X * 0.5, 1)
 	local halfH = math.max(goal.Size.Y * 0.5, 1)
-	local x = side * halfW * CFG.CornerPct
-	if side == 0 then x = 0 end
-	x = math.clamp(x, -(halfW - 0.5), halfW - 0.5)
-	local y = math.clamp(halfH * CFG.AimHeight, -halfH + 0.5, halfH - 0.5)
+	local safeW = math.max(0, halfW - 0.5)
+	local safeH = math.max(0, halfH - 0.5)
+	local x = math.clamp(side * halfW * CFG.CornerPct, -safeW, safeW)
+	local y = math.clamp(halfH * CFG.AimHeight, -safeH, safeH)
+	local k = keeper(goal)
+	if SPOTS[S.spot] == "AUTO" and k then
+		-- Compare the four safely inset corners with the keeper's position.
+		local localKeeper = goal.CFrame:PointToObjectSpace(k.Position)
+		local bestDistance = -1
+		for _, cx in ipairs({-safeW * 0.8, safeW * 0.8}) do
+			for _, cy in ipairs({-safeH * 0.8, safeH * 0.8}) do
+				local distance = (cx - localKeeper.X)^2 + (cy - localKeeper.Y)^2
+				if distance > bestDistance then
+					bestDistance, x, y = distance, cx, cy
+				end
+			end
+		end
+	end
 	return (goal.CFrame * CFrame.new(x, y, 0)).Position
 end
 
