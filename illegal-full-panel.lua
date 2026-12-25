@@ -301,26 +301,29 @@ local renderMoveConnection, simulationMoveConnection
 
 local ownedMove
 
-local sprintHeld, sprintMethod = false, nil
+local sprintHeld, sprintMethod, lastSprintRefresh = false, nil, 0
 local function autoSprint(on)
-	if on == sprintHeld then return end
-	local ok = false
+	local now = os.clock()
 	if on then
-		if type(keypress) == "function" and type(keyrelease) == "function" then
+		if sprintHeld and now - lastSprintRefresh < 1 then return end
+		local ok = false
+		if (not sprintHeld or sprintMethod == "executor")
+			and type(keypress) == "function" and type(keyrelease) == "function" then
 			ok = pcall(keypress, 0x10)
 			if ok then sprintMethod = "executor" end
-		elseif vimOk and vim then
+		end
+		if not ok and (not sprintHeld or sprintMethod == "virtual") and vimOk and vim then
 			ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.LeftShift, false, game) end)
 			if ok then sprintMethod = "virtual" end
 		end
-	else
-		if sprintMethod == "executor" then ok = pcall(keyrelease, 0x10)
+		if ok then sprintHeld = true; lastSprintRefresh = now end
+	elseif sprintHeld then
+		if sprintMethod == "executor" then pcall(keyrelease, 0x10)
 		elseif sprintMethod == "virtual" and vimOk and vim then
-			ok = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.LeftShift, false, game) end)
+			pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.LeftShift, false, game) end)
 		end
-		sprintMethod = nil
+		sprintHeld, sprintMethod, lastSprintRefresh = false, nil, 0
 	end
-	if ok or not on then sprintHeld = on end
 end
 local function stopMoving()
 	autoSprint(false)
@@ -1008,11 +1011,9 @@ startAutoplay()
 
 task.spawn(function()
 	while alive do
-		if enabled then
-			if not setStamina(true) then
-				enabled = false
-				if alive then playButton.Text = "Stamina: unavailable" end
-			end
+		if playing then
+			local available = setStamina(true)
+			enabled = available
 		end
 		task.wait(1)
 	end
