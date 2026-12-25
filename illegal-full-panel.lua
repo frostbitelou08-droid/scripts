@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "2"
+versionBox.Text = "3"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -548,6 +548,7 @@ local shotFinalizing = false
 local shotPhase = "idle"
 local shotProtocolUntil = 0
 local lastPickupJump = -100
+local pickupRunUntil, pickupRunDirection = 0, nil
 local shotHeld, shotMethod = false, nil
 local ignoreAutoOUntil = 0
 local function releaseMouse()
@@ -812,6 +813,22 @@ local function playTick()
 	end
 	local goal, goalFrame, goalSize = opposingGoal(character)
 	if not goal then stopMoving(); playButton.Text = "Auto: waiting for team"; return end
+	if chargingShot then
+		local toward = flat(goal - root.Position)
+		if toward.Magnitude > 0.1 then
+			local direction = toward.Unit
+			local ok = pcall(controllers.SetMoveCommand, character, direction)
+			if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
+		end
+		playButton.Text = "Auto: " .. string.upper(shotPhase)
+		return
+	end
+	if pickupRunDirection and os.clock() < pickupRunUntil then
+		local ok = pcall(controllers.SetMoveCommand, character, pickupRunDirection)
+		if ok then moveChar, ownedMove = character, pickupRunDirection; autoSprint(true) end
+		playButton.Text = "Auto: PICKUP JUMP"
+		return
+	end
 	local owner, ball, known = ballInfo()
 	if not known then stopMoving(); playButton.Text = "Auto: waiting for ball"; return end
 	local holder = owner and Players:GetPlayerByUserId(owner)
@@ -912,10 +929,12 @@ local function playTick()
 			local pickupDistance = flat(ball - root.Position).Magnitude
 			local toBall = flat(ball - root.Position)
 			local closingSpeed = toBall.Magnitude > 0.1 and math.max(0, flat(root.AssemblyLinearVelocity):Dot(toBall.Unit)) or 0
-			local jumpDistance = math.clamp(7 + closingSpeed * 0.2, 8, 13.5)
+			local jumpDistance = math.clamp(3.8 + closingSpeed * 0.06, 4.2, 6.5)
 			if pickupDistance > 3 and pickupDistance <= jumpDistance and os.clock() - lastPickupJump > 3
 				and humanoid.FloorMaterial ~= Enum.Material.Air then
 				lastPickupJump = os.clock()
+				pickupRunDirection = toBall.Magnitude > 0.1 and toBall.Unit or nil
+				pickupRunUntil = os.clock() + 0.65
 				contestJump(humanoid, true)
 			end
 			local nearestOpponent, nearestDistance = nil, math.huge
@@ -1126,20 +1145,7 @@ local function playTick()
 			end
 		end
 	end
-	if chargingShot then
-		if shotPhase == "flick" or shotPhase == "jump" then
-			local toward = flat(goal - root.Position)
-			if toward.Magnitude > 0.1 then
-				local direction = toward.Unit
-				local ok = pcall(controllers.SetMoveCommand, character, direction)
-				if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
-			end
-		else
-			stopMoving()
-		end
-		playButton.Text = "Auto: " .. string.upper(shotPhase)
-		return
-	end
+
 	local delta = flat(target - root.Position)
 	local stopDistance = teammateHas and 4 or (carrying and 2 or (enemyHas and 1.5 or 3))
 	if delta.Magnitude <= stopDistance then stopMoving(); return end
@@ -1335,6 +1341,7 @@ keyConnection = UIS.InputBegan:Connect(function(input, processed)
 	elseif input.KeyCode == Enum.KeyCode.O and os.clock() > ignoreAutoOUntil then
 		if playing then
 			playing = false
+			pickupRunUntil, pickupRunDirection = 0, nil
 			if ballisticInstance then ballisticInstance.on = false end
 			shotToken += 1
 			finishShotVisual()
