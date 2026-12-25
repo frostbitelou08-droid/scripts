@@ -219,14 +219,14 @@ local function dodgeTick()
 				local age = math.max(0, now - attack.started)
 				local closing = flat(otherRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
 				local t = closing.Magnitude > 0.1 and math.clamp(offset:Dot(closing) / closing:Dot(closing), 0, 0.45) or 0
-				if t <= 0.20 and (offset - closing * t).Magnitude <= 5.3 and (facing >= 0.2 or closing.Magnitude >= 4) then danger = true end
+				if t <= 0.38 and (offset - closing * t).Magnitude <= 5.3 and (facing >= 0.2 or closing.Magnitude >= 4) then danger = true end
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
 					local first = constants.HitboxDelaySeconds
 					local span = constants.HitboxSeconds
 					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
 						local beginAt = math.max(age, first)
-						local endAt = math.min(first + span, age + 0.20)
+						local endAt = math.min(first + span, age + 0.38)
 						local box = hitboxes and hitboxes.SlideTackle
 						local radius = 4.5
 						if type(box) == "table" and typeof(box.Size) == "Vector3" then
@@ -696,10 +696,7 @@ local function playTick()
 			elseif closeAndFacing and not down and ((slideCooling and slideAge >= 0.22) or justRecovered) then
 				if tryDefensiveKick() then mode = "DEFEND: KICK" end
 			elseif not slideCooling then
-				if toward.Magnitude <= 5 and predicted.Magnitude <= 5.5 and facing.Magnitude > 0.01
-					and predicted.Magnitude > 0.01 and facing.Unit:Dot(predicted.Unit) > 0.75 and not down then
-					if not tryTackle() then mode = "DEFEND: NO TACKLE" end
-				end
+				if not tryTackle() then mode = "DEFEND: NO TACKLE" end
 			end
 		end
 	end
