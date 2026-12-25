@@ -535,6 +535,7 @@ local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
 local shotStarted, shotSnapUntil = 0, 0
 local shotHeld, shotMethod = false, nil
+local ignoreAutoOUntil = 0
 local function releaseMouse()
 	if not shotHeld then return end
 	if shotMethod == "executor" then pcall(keyrelease, 0x4F)
@@ -689,6 +690,7 @@ local function tryDefensiveKick()
 		if ok and active then return false end
 	end
 	local ok = false
+	ignoreAutoOUntil = os.clock() + 0.25
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 
 		ok = pcall(keypress, 0x4F)
@@ -713,6 +715,7 @@ local function tryShot(goal)
 		if ok and active then return false end
 	end
 	local pressed = false
+	ignoreAutoOUntil = os.clock() + 0.25
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 
 		pressed = pcall(keypress, 0x4F)
@@ -756,21 +759,24 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 1
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not cam or not root then return end
 	local now = os.clock()
-	if (chargingShot and now - shotStarted >= 0.12) or now < shotSnapUntil then
+	if now < shotSnapUntil then
 		local target = opposingGoal(char, true)
 		if target then
 			local eye = cam.CFrame.Position
 			if (target - eye).Magnitude > 0.1 then cam.CFrame = CFrame.lookAt(eye, target) end
 		end
 	elseif chargingShot then
-		local target = opposingGoal(char, true)
-		if target then
-			local eye = cam.CFrame.Position
-			local direction = target - eye
-			if direction.Magnitude > 0.1 then
-				cam.CFrame = CFrame.lookAt(eye, eye - direction)
-			end
-		end
+		local base = root.Position + Vector3.new(0, 3, 0)
+		local a1, a2 = now * 31, now * 23
+		local eye = base + Vector3.new(
+			math.cos(a1) * (9 + 5 * math.noise(now * 19, 1.3)),
+			math.sin(a2) * 7 + 2,
+			math.sin(a1 * 1.37) * (9 + 5 * math.noise(now * 17, 5.1)))
+		local dir = Vector3.new(math.noise(now * 67.3, 0.11),
+			math.noise(now * 71.9, 3.37) * 1.5, math.noise(now * 63.1, 7.77))
+		if dir.Magnitude < 0.001 then dir = Vector3.new(1, 0, 0) end
+		cam.CFrame = CFrame.lookAt(eye, eye + dir.Unit * 40) * CFrame.Angles(0, 0, now * 71)
+		cam.FieldOfView = math.clamp((shotCameraFov or 70) + 38 * math.abs(math.noise(now * 43, 2.2)), 20, 120)
 	end
 end)
 
@@ -1179,7 +1185,60 @@ local function playTick()
 	if ok then moveChar, ownedMove = character, bestDirection; autoSprint(true) end
 end
 
+-- Mirror the working ballistic shot: preview follows the camera, release aims at the opposing goal.
+local shotProtocol, shotCommands
+local protocolOriginals, protocolWrappers = {}, {}
+local function installShotProtocol()
+	if shotProtocol then return end
+	local proto = getModule("Modules.Actions.ActionRemoteProtocol")
+	if type(proto) ~= "table" then return end
+	shotCommands = getModule("Modules.Actions.ActionCommands")
+	shotProtocol = proto
+	for _, name in ipairs({"Send", "Start", "Update", "Release", "Charge", "ChargeStart", "ChargeEnd", "Shoot", "Kick", "KickStart", "KickEnd", "Fire", "Trigger"}) do
+		local original = proto[name]
+		if type(original) == "function" then
+			local wrapped = function(command, ...)
+				if alive and playing and chargingShot and type(command) == "table" and command ~= proto then
+					pcall(function()
+						local isShot = command.PassType == "Shot" or command.Mode == "Volley"
+						if not isShot and shotCommands then
+							for _, fn in ipairs({"IsVolley", "IsShot", "IsKick"}) do
+								if type(shotCommands[fn]) == "function" then
+									local ok, value = pcall(shotCommands[fn], command)
+									if ok and value then isShot = true; break end
+								end
+							end
+						end
+						if not isShot and command.PassType == nil then
+							isShot = type(command.AimDirection) == "table" and (command.KickDirection ~= nil or command.TargetPosition ~= nil)
+						end
+						if not isShot then return end
+						local char, cam = player.Character, workspace.CurrentCamera
+						local root = char and char:FindFirstChild("HumanoidRootPart")
+						local aim = command.AimDirection
+						local origin = type(aim) == "table" and aim.Origin
+						if typeof(origin) ~= "Vector3" then origin = root and root.Position end
+						if not origin then return end
+						local preview = name == "Start" or name == "Update" or name == "Charge" or name == "ChargeStart" or name == "KickStart"
+						local target = preview and cam and (origin + cam.CFrame.LookVector * 300) or (char and opposingGoal(char, true))
+						if not target or (target - origin).Magnitude < 0.1 then return end
+						local dir = (target - origin).Unit
+						if type(aim) == "table" then aim.TargetPosition = target; aim.Direction = dir end
+						command.TargetPosition = target
+						local flat = Vector3.new(dir.X, 0, dir.Z)
+						if flat.Magnitude > 0 then command.KickDirection = flat.Unit end
+					end)
+				end
+				return original(command, ...)
+			end
+			proto[name] = wrapped
+			protocolOriginals[name], protocolWrappers[name] = original, wrapped
+		end
+	end
+end
+
 local function startAutoplay()
+	installShotProtocol()
 	controllers = controllers or getModule("Modules.Characters.CharacterControllers")
 	teams = teams or getModule("Client.Gameplay.ActorTeams")
 	controls = controls or getModule("Modules.Gameplay.Controls")
@@ -1248,6 +1307,11 @@ local function stop()
 	releaseTackle()
 	stopMoving()
 	RunService:UnbindFromRenderStep(cameraBindName)
+	if shotProtocol then
+		for name, original in pairs(protocolOriginals) do
+			if shotProtocol[name] == protocolWrappers[name] then shotProtocol[name] = original end
+		end
+	end
 	if cameraConnection then cameraConnection:Disconnect() end
 	if renderMoveConnection then renderMoveConnection:Disconnect() end
 	if simulationMoveConnection then simulationMoveConnection:Disconnect() end
@@ -1264,8 +1328,22 @@ env.IllegalPanelStop = stop
 
 stopButton.Activated:Connect(stop)
 keyConnection = UIS.InputBegan:Connect(function(input, processed)
-	if not processed and not UIS:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.H then
+	if UIS:GetFocusedTextBox() then return end
+	if input.KeyCode == Enum.KeyCode.H and not processed then
 		stop()
+	elseif input.KeyCode == Enum.KeyCode.O and os.clock() > ignoreAutoOUntil then
+		if playing then
+			playing = false
+			shotToken += 1
+			finishShotVisual()
+			releaseJump()
+			releaseTackle()
+			stopMoving()
+			setStamina(false)
+			playButton.Text = "Auto Play: OFF [O]"
+		else
+			startAutoplay()
+		end
 	end
 end)
 
