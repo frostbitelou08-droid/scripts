@@ -12,7 +12,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 252)
+panel.Size = UDim2.fromOffset(220, 310)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "26"
+versionBox.Text = "27"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -51,8 +51,22 @@ playButton.Parent = panel
 local goalButton = makeButton("Goal: AUTO", 60)
 local makeWayButton = makeButton("MAKE WAY: OFF", 112)
 local stopButton = makeButton("UNEXECUTE [H]", 164)
+local speedButton = makeButton("SPEED: ON", 210)
+local speedEnabled = true
+speedButton.Activated:Connect(function()
+	speedEnabled = not speedEnabled
+	speedButton.Text = speedEnabled and "SPEED: ON" or "SPEED: OFF"
+end)
+local speedStatus = Instance.new("TextLabel")
+speedStatus.Position = UDim2.fromOffset(8, 258)
+speedStatus.Size = UDim2.new(1, -16, 0, 20)
+speedStatus.BackgroundTransparency = 1
+speedStatus.TextColor3 = Color3.new(1, 1, 1)
+speedStatus.TextSize = 12
+speedStatus.Text = "Speed: waiting"
+speedStatus.Parent = panel
 local curveStatus = Instance.new("TextLabel")
-curveStatus.Position = UDim2.fromOffset(8, 213)
+curveStatus.Position = UDim2.fromOffset(8, 278)
 curveStatus.Size = UDim2.new(1, -16, 0, 32)
 curveStatus.BackgroundTransparency = 1
 curveStatus.TextColor3 = Color3.new(1, 1, 1)
@@ -1694,6 +1708,33 @@ local function startAutoplay()
 	end
 end
 
+local speedHumanoid, speedBefore, speedSet, lastSpeedTick = nil, nil, nil, 0
+local function restoreSpeed()
+	if speedHumanoid and speedHumanoid.Parent and speedBefore and speedSet
+		and math.abs(speedHumanoid.WalkSpeed - speedSet) < 0.01 then
+		speedHumanoid.WalkSpeed = speedBefore
+	end
+	speedHumanoid, speedBefore, speedSet = nil, nil, nil
+end
+local function updateSpeed()
+	if os.clock() - lastSpeedTick < 0.1 then return end
+	lastSpeedTick = os.clock()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local owner = ballInfo()
+	local active = alive and playing and speedEnabled and hum and (owner == player.UserId or chargingShot or shotHeld)
+	if speedHumanoid and (not active or speedHumanoid ~= hum) then restoreSpeed() end
+	if active then
+		if not speedHumanoid then speedHumanoid, speedBefore = hum, hum.WalkSpeed end
+		local requested = math.max(22.5, speedBefore)
+		hum.WalkSpeed = requested
+		speedSet = requested
+	end
+	local actual = root and flat(root.AssemblyLinearVelocity).Magnitude or 0
+	speedStatus.Text = string.format("Speed: %.1f | %s", actual, active and "trying" or "idle")
+end
+
 local function reapplyMove()
 	if not alive or not playing or not moveChar or not moveChar.Parent or not ownedMove then return end
 	if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A)
@@ -1710,6 +1751,7 @@ if RunService.PreSimulation then
 	simulationMoveConnection = RunService.PreSimulation:Connect(reapplyMove)
 end
 attackConnection = RunService.Heartbeat:Connect(function()
+	if alive then pcall(updateSpeed) end
 	if alive and playing then
 		renderer = renderer or getModule("Client.Gameplay.Ball.Renderer")
 		if renderer and type(renderer.GetOwnedUserId) == "function" then
@@ -1741,6 +1783,7 @@ local function stop()
 	enabled = false
 	dodgeEnabled = false
 	playing = false
+	restoreSpeed()
 	shotToken += 1
 	finishShotVisual()
 	releaseMouse()
