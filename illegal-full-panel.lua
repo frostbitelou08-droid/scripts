@@ -17,6 +17,15 @@ panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
 Instance.new("UICorner", panel)
+local versionBox = Instance.new("TextLabel")
+versionBox.Size = UDim2.fromOffset(48, 30)
+versionBox.Position = UDim2.new(0, 0, 0, -35)
+versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
+versionBox.TextColor3 = Color3.new(1, 1, 1)
+versionBox.TextSize = 20
+versionBox.Text = "1"
+versionBox.Parent = panel
+Instance.new("UICorner", versionBox)
 
 local function makeButton(text, y)
 	local button = Instance.new("TextButton")
@@ -536,6 +545,7 @@ local chargingShot, shotInput, shotCameraFov = false, nil, nil
 local shotStarted, shotSnapUntil = 0, 0
 local shotAimTarget
 local shotFinalizing = false
+local shotPhase = "idle"
 local shotProtocolUntil = 0
 local lastPickupJump = -100
 local shotHeld, shotMethod = false, nil
@@ -563,6 +573,7 @@ local function finishShotVisual()
 	releaseFlick()
 	releaseMouse()
 	chargingShot = false
+	shotPhase = "idle"
 	local cam = workspace.CurrentCamera
 	if cam and shotCameraFov then cam.FieldOfView = shotCameraFov end
 	shotCameraFov = nil
@@ -726,6 +737,7 @@ local function tryShot(goal)
 	shotAimTarget = goal
 	chargingShot = true
 	shotFinalizing = false
+	shotPhase = "flick"
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
@@ -745,6 +757,7 @@ local function tryShot(goal)
 		task.wait(0.1)
 		releaseFlick()
 		if not valid() then return end
+		shotPhase = "jump"
 		contestJump(humanoid, true)
 		task.wait(0.3)
 		if not valid() then return end
@@ -759,9 +772,11 @@ local function tryShot(goal)
 		end
 		if not pressed then finishShotVisual(); nextShot = os.clock() + 1; return end
 		shotHeld = true
+		shotPhase = "charge"
 		task.wait(0.55)
 		if not valid() then return end
 		shotFinalizing = true
+		shotPhase = "snap"
 		shotSnapUntil = os.clock() + 0.4
 		local root = character:FindFirstChild("HumanoidRootPart")
 		local target = shotAimTarget or opposingGoal(character, true)
@@ -793,7 +808,7 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 1
 			local eye = cam.CFrame.Position
 			if (target - eye).Magnitude > 0.1 then cam.CFrame = CFrame.lookAt(eye, target) end
 		end
-	elseif chargingShot then
+	elseif chargingShot and shotPhase == "charge" then
 		local base = root.Position + Vector3.new(0, 3, 0)
 		local a1, a2 = now * 31, now * 23
 		local eye = base + Vector3.new(
@@ -922,14 +937,8 @@ local function playTick()
 			local pickupDistance = flat(ball - root.Position).Magnitude
 			if pickupDistance > 3 and pickupDistance < 7 and os.clock() - lastPickupJump > 3
 				and humanoid.FloorMaterial ~= Enum.Material.Air then
-				for _, opponent in ipairs(Players:GetPlayers()) do
-					local rival = opponent.Character and opponent.Character:FindFirstChild("HumanoidRootPart")
-					if rival and isOpponent(opponent) and flat(rival.Position - ball).Magnitude < 13 then
-						lastPickupJump = os.clock()
-						contestJump(humanoid, true)
-						break
-					end
-				end
+				lastPickupJump = os.clock()
+				contestJump(humanoid, true)
 			end
 			local nearestOpponent, nearestDistance = nil, math.huge
 			for _, other in ipairs(Players:GetPlayers()) do
@@ -1140,7 +1149,17 @@ local function playTick()
 		end
 	end
 	if chargingShot then
-		stopMoving()
+		if shotPhase == "flick" or shotPhase == "jump" then
+			local toward = flat(goal - root.Position)
+			if toward.Magnitude > 0.1 then
+				local direction = toward.Unit
+				local ok = pcall(controllers.SetMoveCommand, character, direction)
+				if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
+			end
+		else
+			stopMoving()
+		end
+		playButton.Text = "Auto: " .. string.upper(shotPhase)
 		return
 	end
 	local delta = flat(target - root.Position)
