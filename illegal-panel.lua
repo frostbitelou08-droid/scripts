@@ -114,7 +114,7 @@ local function connectAttacks()
 				if kind == "KickChargeUpdated" and not entry.chargeStarted then entry.chargeStarted = now end
 				if kind == "KickReleased" then
 					entry.releasedAt = now
-					entry.chargeDuration = entry.chargeStarted and (now - entry.chargeStarted) or 0
+					entry.chargeDuration = entry.chargeStarted and (now - entry.chargeStarted) or nil
 				end
 				if kind == "TackleStarted" then entry.direction = nil end
 				for i = 1, select("#", ...) do
@@ -194,9 +194,11 @@ local function dodgeTick()
 			local danger = false
 			if attack.kind == "kick" then
 				-- Ignore short taps; time charge from the first observed charge event.
-				local charge = attack.chargeDuration or (attack.chargeStarted and now - attack.chargeStarted) or 0
-				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.3
-				danger = fresh and charge >= 0.45 and distance <= 6 and facing >= 0.75
+				local charge = attack.chargeDuration or (attack.chargeStarted and now - attack.chargeStarted)
+				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
+				-- If the start event was missed, allow a nearby released kick.
+				local charged = charge and charge >= 0.35 or (charge == nil and attack.releasedAt ~= nil)
+				danger = fresh and charged and distance <= 8 and facing >= 0.55
 			elseif attack.kind == "slide" and distance <= 12 and facing >= 0.4 then
 				local age = math.max(0, now - attack.started)
 				local constants = slide.Constants
