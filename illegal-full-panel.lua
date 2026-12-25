@@ -219,14 +219,14 @@ local function dodgeTick()
 				local age = math.max(0, now - attack.started)
 				local closing = flat(otherRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
 				local t = closing.Magnitude > 0.1 and math.clamp(offset:Dot(closing) / closing:Dot(closing), 0, 0.45) or 0
-				if (offset - closing * t).Magnitude <= 5.3 and (facing >= 0.2 or closing.Magnitude >= 4) then danger = true end
+				if t <= 0.20 and (offset - closing * t).Magnitude <= 5.3 and (facing >= 0.2 or closing.Magnitude >= 4) then danger = true end
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
 					local first = constants.HitboxDelaySeconds
 					local span = constants.HitboxSeconds
 					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
 						local beginAt = math.max(age, first)
-						local endAt = math.min(first + span, age + 0.45)
+						local endAt = math.min(first + span, age + 0.20)
 						local box = hitboxes and hitboxes.SlideTackle
 						local radius = 4.5
 						if type(box) == "table" and typeof(box.Size) == "Vector3" then
@@ -272,8 +272,31 @@ end
 local controllers, moveChar = nil, nil
 local lastMove = 0
 local lastContestJump = 0
+local recovering = {}
 local jukeUntil, jukeDirection = 0, nil
 local feintStart, nextFeint, feintSide = 0, 0, 1
+local jumpHeld, jumpMethod = false, nil
+local function releaseJump()
+	if not jumpHeld then return end
+	if jumpMethod == "executor" then pcall(keyrelease, 0x20)
+	elseif jumpMethod == "virtual" and vimOk and vim then
+		pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+	end
+	jumpHeld, jumpMethod = false, nil
+end
+local function contestJump(humanoid)
+	if jumpHeld then return end
+	local ok = false
+	if type(keypress) == "function" and type(keyrelease) == "function" then
+		ok = pcall(keypress, 0x20)
+		if ok then jumpMethod = "executor" end
+	elseif vimOk and vim then
+		ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
+		if ok then jumpMethod = "virtual" end
+	end
+	if ok then jumpHeld = true; task.delay(0.08, releaseJump)
+	else humanoid.Jump = true end
+end
 local renderMoveConnection, simulationMoveConnection
 
 local ownedMove
@@ -640,7 +663,7 @@ local function playTick()
 					tryTackle()
 					mode = "CONTEST: SLIDE"
 				elseif os.clock() - lastContestJump > 1 then
-					humanoid.Jump = true
+					contestJump(humanoid)
 					lastContestJump = os.clock()
 					mode = "CONTEST: JUMP"
 				end
@@ -655,6 +678,12 @@ local function playTick()
 			local holderRoot = holder and holder.Character and holder.Character:FindFirstChild("HumanoidRootPart")
 			local relative = holderRoot and flat(holderRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity) or Vector3.zero
 			local predicted = toward + relative * 0.25
+			local holderHumanoid = holder and holder.Character and holder.Character:FindFirstChildOfClass("Humanoid")
+			local state = holderHumanoid and holderHumanoid:GetState()
+			local down = state == Enum.HumanoidStateType.Ragdoll or state == Enum.HumanoidStateType.FallingDown
+				or state == Enum.HumanoidStateType.Physics
+			if down then recovering[holder] = os.clock() end
+			local justRecovered = recovering[holder] and not down and os.clock() - recovering[holder] < 0.6
 			local closeAndFacing = holderRoot ~= nil and toward.Magnitude <= 3.0 and predicted.Magnitude <= 3.5
 				and toward.Magnitude > 0.01 and predicted.Magnitude > 0.01
 				and facing.Magnitude > 0.01 and facing.Unit:Dot(predicted.Unit) > 0.85
@@ -663,10 +692,13 @@ local function playTick()
 			nextDefensiveChoice = os.clock() + 0.12
 			if shotHeld then
 				mode = "DEFEND: CHARGING"
-			elseif closeAndFacing and slideCooling and slideAge >= 0.22 then
+			elseif closeAndFacing and not down and ((slideCooling and slideAge >= 0.22) or justRecovered) then
 				if tryDefensiveKick() then mode = "DEFEND: KICK" end
 			elseif not slideCooling then
-				if not tryTackle() then mode = "DEFEND: NO TACKLE" end
+				if toward.Magnitude <= 5 and predicted.Magnitude <= 5.5 and facing.Magnitude > 0.01
+					and predicted.Magnitude > 0.01 and facing.Unit:Dot(predicted.Unit) > 0.75 and not down then
+					if not tryTackle() then mode = "DEFEND: NO TACKLE" end
+				end
 			end
 		end
 	end
@@ -806,6 +838,7 @@ playButton.Activated:Connect(function()
 		shotToken += 1
 		finishShotVisual()
 		releaseMouse()
+		releaseJump()
 		releaseTackle()
 		stopMoving()
 		playButton.Text = "Auto Play: OFF"
@@ -872,6 +905,7 @@ local function stop()
 	shotToken += 1
 	finishShotVisual()
 	releaseMouse()
+	releaseJump()
 	releaseTackle()
 	stopMoving()
 	RunService:UnbindFromRenderStep(cameraBindName)
