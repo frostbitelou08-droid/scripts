@@ -940,7 +940,7 @@ local function playTick()
 			local pickupDistance = flat(ball - root.Position).Magnitude
 			local toBall = flat(ball - root.Position)
 			local closingSpeed = toBall.Magnitude > 0.1 and math.max(0, flat(root.AssemblyLinearVelocity):Dot(toBall.Unit)) or 0
-			local jumpDistance = math.clamp(3.6 + closingSpeed * 0.045, 3.9, 5.8)
+			local jumpDistance = math.clamp(4.0 + closingSpeed * 0.065, 4.4, 6.8)
 			if pickupDistance > 3 and pickupDistance <= jumpDistance and os.clock() - lastPickupJump > 3
 				and humanoid.FloorMaterial ~= Enum.Material.Air then
 				lastPickupJump = os.clock()
