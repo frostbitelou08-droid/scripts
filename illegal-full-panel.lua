@@ -4,6 +4,7 @@ local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
 local env = getgenv and getgenv() or _G
 if type(env.IllegalPanelStop) == "function" then pcall(env.IllegalPanelStop) end
+if type(env.IllegalDodgeStop) == "function" then pcall(env.IllegalDodgeStop) end
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "IllegalStaminaPanel"
@@ -11,7 +12,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 286)
+panel.Size = UDim2.fromOffset(220, 182)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -30,11 +31,16 @@ local function makeButton(text, y)
 	return button
 end
 
-local staminaButton = makeButton("Stamina: OFF", 8)
-local dodgeButton = makeButton("Auto Dodge: OFF", 60)
-local playButton = makeButton("Auto Play: OFF", 112)
-local goalButton = makeButton("Goal: AUTO", 164)
-local stopButton = makeButton("UNEXECUTE [H]", 216)
+local playButton = Instance.new("TextLabel")
+playButton.Size = UDim2.new(1, -16, 0, 46)
+playButton.Position = UDim2.fromOffset(8, 8)
+playButton.BackgroundTransparency = 1
+playButton.TextColor3 = Color3.new(1, 1, 1)
+playButton.TextSize = 16
+playButton.Text = "Auto Play: starting"
+playButton.Parent = panel
+local goalButton = makeButton("Goal: AUTO", 60)
+local stopButton = makeButton("UNEXECUTE [H]", 112)
 local invertGoal = false
 goalButton.Activated:Connect(function()
 	invertGoal = not invertGoal
@@ -208,7 +214,36 @@ local function dodgeTick()
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
 			elseif attack.kind == "slide" then
-				danger = distance <= 6
+				-- Sample the game's active hit window, following the public auto-dribble approach.
+				local constants = slide.Constants
+				local age = math.max(0, now - attack.started)
+				if type(constants) == "table" and type(slide.GetTravel) == "function"
+					and type(constants.HitboxDelaySeconds) == "number" and type(constants.HitboxSeconds) == "number" then
+					local first = constants.HitboxDelaySeconds
+					local last = first + constants.HitboxSeconds
+					local box = hitboxes and hitboxes.SlideTackle
+					local half = box and typeof(box.Size) == "Vector3" and math.max(box.Size.X, box.Size.Z) * 0.5 or 3
+					local contact, qualify = half + 1.2, half + 5
+					local startAt = math.max(age, first)
+					local ok0, travelNow = pcall(slide.GetTravel, age)
+					if ok0 and type(travelNow) == "number" and startAt <= last then
+						local nearest, nearestTime, contactTime = distance, nil, nil
+						for i = 0, 12 do
+							local moment = startAt + (last - startAt) * i / 12
+							local ok1, travel = pcall(slide.GetTravel, moment)
+							if ok1 and type(travel) == "number" then
+								local enemy = flat(otherRoot.Position) + direction * math.max(0, travel - travelNow)
+								local mine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (moment - age)
+								local gap = (mine - enemy).Magnitude
+								if gap < nearest then nearest, nearestTime = gap, moment end
+								if not contactTime and gap <= contact then contactTime = moment end
+							end
+						end
+						local target = contactTime or (nearest <= qualify and nearestTime)
+						if distance <= contact + 2 then danger = true
+						elseif target and target - age <= 0.10 and age <= target + 0.06 then danger = true end
+					end
+				end
 			end
 			if danger and not attack.fired then
 				local ok, available = pcall(controls.IsAvailable, "Dribble")
@@ -229,6 +264,7 @@ local function dodgeTick()
 		end
 	end
 end
+
 
 -- Simple field movement. Only target the opposing goal when team identity is known.
 local controllers, moveChar = nil, nil
@@ -453,7 +489,7 @@ local function opponentDodging(other)
 	return false
 end
 
-local function tryTackle()
+local function tryTackle(targetPlayer)
 	if shotHeld or chargingShot then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
@@ -461,6 +497,15 @@ local function tryTackle()
 	end
 	if os.clock() - lastDodge < 0.65 then return true end
 	if os.clock() - lastTackle < 1.2 then return true end
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local target = targetPlayer and targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not root or not target or not isOpponent(targetPlayer) or opponentDodging(targetPlayer) then return false end
+	local offset = flat(target.Position + flat(target.AssemblyLinearVelocity) * 0.12 - root.Position)
+	local maxReach = slide and slide.Constants and slide.Constants.TargetReachMaximumStuds
+	maxReach = type(maxReach) == "number" and math.clamp(maxReach, 3, 8) or 6
+	if offset.Magnitude < 0.1 or offset.Magnitude > maxReach then return false end
+	pcall(function() root.CFrame = CFrame.lookAt(root.Position, root.Position + offset.Unit) end)
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 		ok = pcall(keypress, 0x45)
@@ -648,7 +693,7 @@ local function playTick()
 					and predicted.Magnitude > 0.1 and myDistance <= nearestDistance + 5
 					and face.Magnitude > 0.1 and face.Unit:Dot(predicted.Unit) > 0.65
 					and not opponentDodging(nearestOpponent) and os.clock() - lastTackle >= 1.2 then
-					tryTackle()
+					tryTackle(nearestOpponent)
 					mode = "CONTEST: SLIDE"
 				elseif os.clock() - lastContestJump > 1 then
 					contestJump(humanoid)
@@ -683,7 +728,7 @@ local function playTick()
 			elseif closeAndFacing and not down and ((slideCooling and slideAge >= 0.22) or justRecovered) then
 				if tryDefensiveKick() then mode = "DEFEND: KICK" end
 			elseif not slideCooling then
-				if not tryTackle() then mode = "DEFEND: NO TACKLE" end
+				if not tryTackle(holder) then mode = "DEFEND: NO TACKLE" end
 			end
 		end
 	end
@@ -884,18 +929,7 @@ local function playTick()
 	if ok then moveChar, ownedMove = character, bestDirection; autoSprint(true) end
 end
 
-playButton.Activated:Connect(function()
-	if playing then
-		playing = false
-		shotToken += 1
-		finishShotVisual()
-		releaseMouse()
-		releaseJump()
-		releaseTackle()
-		stopMoving()
-		playButton.Text = "Auto Play: OFF"
-		return
-	end
+local function startAutoplay()
 	controllers = controllers or getModule("Modules.Characters.CharacterControllers")
 	teams = teams or getModule("Client.Gameplay.ActorTeams")
 	controls = controls or getModule("Modules.Gameplay.Controls")
@@ -904,25 +938,14 @@ playButton.Activated:Connect(function()
 		return
 	end
 	playing = true
+	enabled = setStamina(true)
 	if not getDodgeModules() then
 		playButton.Text = "Auto: dodge unavailable"
 	else
 		playButton.Text = "Auto Play: ON"
 	end
-end)
+end
 
-dodgeButton.Activated:Connect(function()
-	if dodgeEnabled then
-		dodgeEnabled = false
-		if not playing then table.clear(attacks) end
-		dodgeButton.Text = "Auto Dodge: OFF"
-	elseif getDodgeModules() then
-		dodgeEnabled = true
-		dodgeButton.Text = "Auto Dodge: ON"
-	else
-		dodgeButton.Text = "Auto Dodge: unavailable"
-	end
-end)
 local function reapplyMove()
 	if not alive or not playing or not moveChar or not moveChar.Parent or not ownedMove then return end
 	if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A)
@@ -974,21 +997,6 @@ local function stop()
 end
 env.IllegalPanelStop = stop
 
-staminaButton.Activated:Connect(function()
-	if enabled then
-		enabled = false
-		setStamina(false)
-		staminaButton.Text = "Stamina: OFF"
-		return
-	end
-	if not setStamina(true) then
-		staminaButton.Text = "Sprint module unavailable"
-		return
-	end
-	enabled = true
-	staminaButton.Text = "Stamina: ON"
-end)
-
 stopButton.Activated:Connect(stop)
 keyConnection = UIS.InputBegan:Connect(function(input, processed)
 	if not processed and not UIS:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.H then
@@ -996,12 +1004,14 @@ keyConnection = UIS.InputBegan:Connect(function(input, processed)
 	end
 end)
 
+startAutoplay()
+
 task.spawn(function()
 	while alive do
 		if enabled then
 			if not setStamina(true) then
 				enabled = false
-				if alive then staminaButton.Text = "Stamina: unavailable" end
+				if alive then playButton.Text = "Stamina: unavailable" end
 			end
 		end
 		task.wait(1)
