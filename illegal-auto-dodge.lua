@@ -273,6 +273,7 @@ local function tackleAssist()
 	local limit = slide.Constants and slide.Constants.TargetReachMaximumStuds
 	limit = type(limit) == "number" and math.clamp(limit, 3, 8) or 6
 	if offset.Magnitude < 0.1 or offset.Magnitude > limit then return end
+	pcall(function() root.CFrame = CFrame.lookAt(root.Position, root.Position + offset.Unit) end)
 	local pressed = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 		pressed = pcall(keypress, 0x45)
@@ -285,7 +286,6 @@ local function tackleAssist()
 		tackleHeld = true
 		lastTackle = os.clock()
 		task.delay(0.1, releaseTackle)
-		pcall(function() root.CFrame = CFrame.lookAt(root.Position, root.Position + offset.Unit) end)
 	end
 end
 attackConnection = RunService.Heartbeat:Connect(function()
