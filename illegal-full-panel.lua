@@ -263,7 +263,6 @@ end
 -- Simple field movement. Only target the opposing goal when team identity is known.
 local controllers, moveChar = nil, nil
 local lastMove = 0
-local lastBlockJump = 0
 local feintStart, nextFeint, feintSide = 0, 0, 1
 local renderMoveConnection, simulationMoveConnection
 
@@ -421,7 +420,7 @@ local function tryTackle()
 		local ok, active = pcall(dodge.IsDribbling)
 		if ok and active then return true end
 	end
-	if os.clock() - lastDodge < 0.6 then return true end
+	if os.clock() - lastDodge < 0.65 then return true end
 	if os.clock() - lastTackle < 1.2 then return true end
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
@@ -438,33 +437,31 @@ local function tryTackle()
 	return true
 end
 
-local flickHeld, flickMethod = false, nil
-local function releaseFlick()
-	if not flickHeld then return end
-	if flickMethod == "executor" then pcall(keyrelease, 0x51)
-	elseif flickMethod == "virtual" and vimOk and vim then
-		pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Q, false, game) end)
-	end
-	flickHeld, flickMethod = false, nil
-end
-local function tryFlick()
-	if flickHeld then return end
-	local ok = false
-	if type(keypress) == "function" and type(keyrelease) == "function" then
-		ok = pcall(keypress, 0x51)
-		if ok then flickMethod = "executor" end
-	elseif vimOk and vim then
-		ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Q, false, game) end)
-		if ok then flickMethod = "virtual" end
-	end
-	if ok then flickHeld = true; task.delay(0.1, releaseFlick) end
-end
-local function tryShot(goal)
+local lastDefensiveKick = 0
+local function tryDefensiveKick()
+	if chargingShot or shotHeld or os.clock() - lastDefensiveKick < 1.4 or os.clock() - lastDodge < 0.65 then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
 		if ok and active then return false end
 	end
-	if chargingShot or os.clock() < nextShot then return false end
+	local ok = false
+	if type(keypress) == "function" and type(keyrelease) == "function" then
+		ok = pcall(keypress, 0x4F)
+		if ok then shotMethod = "executor" end
+	elseif vimOk and vim then
+		ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
+		if ok then shotMethod = "virtual" end
+	end
+	if ok then
+		shotHeld = true
+		lastDefensiveKick = os.clock()
+		task.delay(0.25, function() if not chargingShot then releaseMouse() end end)
+	end
+	return ok
+end
+
+local function tryShot(goal)
+	if chargingShot or shotHeld or os.clock() < nextShot then return false end
 	local pressed = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 		pressed = pcall(keypress, 0x4F)
@@ -479,9 +476,6 @@ local function tryShot(goal)
 	local token = shotToken
 	chargingShot = true
 	shotStarted = os.clock()
-	task.delay(0.45, function()
-		if alive and playing and token == shotToken and chargingShot then tryFlick() end
-	end)
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
 	task.delay(0.65, function()
@@ -517,10 +511,14 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 1
 			if (target - eye).Magnitude > 0.1 then cam.CFrame = CFrame.lookAt(eye, target) end
 		end
 	elseif chargingShot then
-		local t = now
-		local eye = root.Position + Vector3.new(math.cos(t * 21) * 8, 4 + math.sin(t * 17) * 4, math.sin(t * 21) * 8)
-		local dir = Vector3.new(math.noise(t * 25, 1), math.noise(t * 27, 2), math.noise(t * 23, 3))
-		if dir.Magnitude > 0.01 then cam.CFrame = CFrame.lookAt(eye, eye + dir.Unit * 30) * CFrame.Angles(0, 0, t * 25) end
+		local target = opposingGoal(char, true)
+		if target then
+			local eye = cam.CFrame.Position
+			local direction = target - eye
+			if direction.Magnitude > 0.1 then
+				cam.CFrame = CFrame.lookAt(eye, eye - direction)
+			end
+		end
 	end
 end)
 
@@ -559,7 +557,7 @@ local function playTick()
 	local target, mode
 	if carrying then
 		target, mode = goal, "CARRY"
-		if goalVector.Magnitude <= 32 and not chargingShot then
+		if goalVector.Magnitude <= 45 and not chargingShot then
 			if not tryShot(goal) then mode = "NO SHOT CONTROL" end
 		end
 	elseif teammateHas then
@@ -577,29 +575,13 @@ local function playTick()
 		end
 		target, mode = leftScore >= rightScore and left or right, "OPEN"
 	else
-		local keeperHas = enemyHas and flat(ball - goal).Magnitude < 20
-		if keeperHas then
-			local nearest, nearestDist = nil, math.huge
-			for _, other in ipairs(Players:GetPlayers()) do
-				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-				if r and other ~= holder and isOpponent(other) then
-					local distance = flat(r.Position - ball).Magnitude
-					if distance < nearestDist then nearest, nearestDist = r, distance end
-				end
-			end
-			if nearest then
-				target = ball:Lerp(nearest.Position, 0.55)
-				mode = "BLOCK PASS"
-				if flat(root.Position - target).Magnitude < 9 and os.clock() - lastBlockJump > 0.8 then
-					humanoid.Jump = true
-					lastBlockJump = os.clock()
-				end
+		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
+		if enemyHas and flat(ball - root.Position).Magnitude <= 7 then
+			local toward = flat(ball - root.Position)
+			local facing = flat(root.CFrame.LookVector)
+			if toward.Magnitude <= 4 and toward.Magnitude > 0.01 and facing.Magnitude > 0.01 and facing.Unit:Dot(toward.Unit) > 0.75 then
+				tryDefensiveKick()
 			else
-				target, mode = ball, "DEFEND"
-			end
-		else
-			target, mode = ball, enemyHas and "DEFEND" or "CHASE"
-			if enemyHas and flat(ball - root.Position).Magnitude <= 7 then
 				if not tryTackle() then mode = "DEFEND: NO TACKLE" end
 			end
 		end
@@ -684,7 +666,7 @@ playButton.Activated:Connect(function()
 		playing = false
 		shotToken += 1
 		finishShotVisual()
-		releaseFlick()
+		releaseMouse()
 		releaseTackle()
 		stopMoving()
 		playButton.Text = "Auto Play: OFF"
@@ -750,7 +732,7 @@ local function stop()
 	playing = false
 	shotToken += 1
 	finishShotVisual()
-	releaseFlick()
+	releaseMouse()
 	releaseTackle()
 	stopMoving()
 	RunService:UnbindFromRenderStep(cameraBindName)
