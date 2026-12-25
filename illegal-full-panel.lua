@@ -76,7 +76,7 @@ local playing = false
 local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
 local attackEvents, attacks, passCharges = {}, {}, {}
 local lastDodge = 0
-local pickupGuardUntil, pickupStaleUntil, lastPickupServerTime, previousBallOwner = 0, 0, 0, nil
+local pickupGuardUntil, lastPickupServerTime, previousBallOwner = 0, 0, nil
 local prepareForSlideDodge
 
 local function getModule(path)
@@ -390,7 +390,7 @@ local function dodgeTick()
 				local threat = IS_SlideThreat(root, {root = otherRoot, character = other.Character}, now, IS_Tune.FireLead)
 				danger = threat ~= nil and os.clock() >= threat.fireAt
 			end
-			local prePickupAttack = playing and os.clock() < pickupStaleUntil
+			local prePickupAttack = playing and previousBallOwner == player.UserId
 				and type(attack.started) == "number" and attack.started <= lastPickupServerTime
 			if danger and not attack.fired and not prePickupAttack then
 				local ok, available = pcall(controls.IsAvailable, "Dribble")
@@ -1207,7 +1207,6 @@ attackConnection = RunService.Heartbeat:Connect(function()
 			if ok then
 				if owner == player.UserId and previousBallOwner ~= player.UserId then
 					pickupGuardUntil = os.clock() + 0.15
-					pickupStaleUntil = os.clock() + 0.7
 					lastPickupServerTime = workspace:GetServerTimeNow()
 				end
 				previousBallOwner = owner
