@@ -894,7 +894,7 @@ local function playTick()
 			end
 		end
 		if direction then
-			if shotRunDirection then
+			if shotRunDirection and shotPhase ~= "flick" then
 				local smooth = shotRunDirection:Lerp(direction, 0.15)
 				if smooth.Magnitude > 0.01 then direction = smooth.Unit end
 			end
@@ -990,7 +990,7 @@ local function playTick()
 			end
 		end
 		local shotTarget, shotClearance, cornerScore = nil, -math.huge, -math.huge
-		if goalVector.Magnitude >= (keeperDiving and 26 or 48) and goalVector.Magnitude <= 82 and goodAngle and (not keeperClose or keeperDiving) and goalFrame and goalSize then
+		if goalVector.Magnitude >= (keeperDiving and 26 or 30) and goalVector.Magnitude <= 82 and goodAngle and (not keeperClose or keeperDiving) and goalFrame and goalSize then
 			for _, corner in ipairs({{-1,1},{1,1},{-1,-1},{1,-1}}) do
 				local point = (goalFrame * CFrame.new(goalSize.X * 0.28 * corner[1], goalSize.Y * 0.25 * corner[2], 0)).Position
 				local lane = flat(point - root.Position)
@@ -1022,7 +1022,7 @@ local function playTick()
 		local prepareBack = not makeWay and flickSafe and not directShot and not backing
 		if not makeWay and shotTarget and (directShot or (flickSafe and backing)) and not chargingShot then
 			if tryShot(shotTarget, directShot, useLob) then
-				local direction = saferShotRun(character, root, goal)
+				local direction = flickBackDirection or saferShotRun(character, root, goal)
 				shotRunDirection = direction
 				if direction then
 					local ok = pcall(controllers.SetMoveCommand, character, direction)
