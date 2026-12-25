@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "5"
+versionBox.Text = "6"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -724,6 +724,42 @@ local function tryDefensiveKick()
 	return ok
 end
 
+-- Choose a moving direction that gives goalkeepers and solid walls room.
+local function saferShotRun(character, root, goal)
+	local toward = flat(goal - root.Position)
+	if toward.Magnitude < 0.1 then return nil end
+	local desired = toward.Unit
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignored = {character}
+	local keepers = {}
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other.Character then
+			table.insert(ignored, other.Character)
+			local r = other.Character:FindFirstChild("HumanoidRootPart")
+			if r and isOpponent(other) and isGoalkeeper(other) then table.insert(keepers, r) end
+		end
+	end
+	params.FilterDescendantsInstances = ignored
+	local best, bestScore
+	for _, angle in ipairs({0, 0.5, -0.5, 1, -1, 1.6, -1.6, 2.3, -2.3, math.pi}) do
+		local direction = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
+		local score = direction:Dot(desired) * 4
+		local hit = workspace:Raycast(root.Position, direction * 12, params)
+		if hit and hit.Instance:IsA("BasePart") and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
+			score -= 80 * (1 - math.clamp(hit.Distance / 12, 0, 1))
+		end
+		for _, keeper in ipairs(keepers) do
+			local nowDist = flat(root.Position - keeper.Position).Magnitude
+			local futureDist = flat(root.Position + direction * 10 - keeper.Position).Magnitude
+			if futureDist < 18 then score -= (18 - futureDist) * 7 end
+			if nowDist < 18 then score += (futureDist - nowDist) * 2 end
+		end
+		if not bestScore or score > bestScore then best, bestScore = direction, score end
+	end
+	return best
+end
+
 local function tryShot(goal)
 	if chargingShot or shotHeld or os.clock() < nextShot or os.clock() - lastDodge < 0.6 then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
@@ -757,11 +793,11 @@ local function tryShot(goal)
 		if ok then flickHeld = true end
 		task.wait(0.117)
 		releaseFlick()
-		task.wait(0.9)
+		task.wait(0.83)
 		if not valid() then return end
 		shotPhase = "jump"
 		contestJump(humanoid, true, 0.176)
-		task.wait(0.068)
+		task.wait(0.05)
 		if not valid() then return end
 		local pressed = false
 		ignoreAutoOUntil = os.clock() + 0.25
@@ -814,9 +850,8 @@ local function playTick()
 	local goal, goalFrame, goalSize = opposingGoal(character)
 	if not goal then stopMoving(); playButton.Text = "Auto: waiting for team"; return end
 	if chargingShot then
-		local toward = flat(goal - root.Position)
-		if toward.Magnitude > 0.1 then
-			local direction = toward.Unit
+		local direction = saferShotRun(character, root, goal)
+		if direction then
 			local ok = pcall(controllers.SetMoveCommand, character, direction)
 			if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
 		end
@@ -871,8 +906,16 @@ local function playTick()
 			local sideLimit = math.max(2, goalSize.X * 0.5 - 1) + math.max(0, math.abs(localPos.Z) - 8) * 0.4
 			goodAngle = math.abs(localPos.X) <= sideLimit and math.abs(localPos.Z) >= 2
 		end
+		local keeperClose = false
+		for _, other in ipairs(Players:GetPlayers()) do
+			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if r and isOpponent(other) and isGoalkeeper(other) and flat(r.Position - root.Position).Magnitude < 20 then
+				keeperClose = true
+				break
+			end
+		end
 		local shotTarget, shotClearance = nil, -math.huge
-		if goalVector.Magnitude <= 65 and goodAngle and goalFrame and goalSize then
+		if goalVector.Magnitude >= 32 and goalVector.Magnitude <= 75 and goodAngle and not keeperClose and goalFrame and goalSize then
 			for _, side in ipairs({0, -0.22, 0.22}) do
 				local point = (goalFrame * CFrame.new(goalSize.X * side, -goalSize.Y * 0.22, 0)).Position
 				local lane = flat(point - root.Position)
@@ -894,9 +937,8 @@ local function playTick()
 		end
 		if shotTarget and shotClearance >= 3.5 and not chargingShot then
 			if tryShot(shotTarget) then
-				local toward = flat(goal - root.Position)
-				if toward.Magnitude > 0.1 then
-					local direction = toward.Unit
+				local direction = saferShotRun(character, root, goal)
+				if direction then
 					local ok = pcall(controllers.SetMoveCommand, character, direction)
 					if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
 				end
@@ -907,6 +949,10 @@ local function playTick()
 			end
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
+		end
+		if (goalVector.Magnitude < 32 or keeperClose) and not chargingShot then
+			target = root.Position - forward * 14
+			mode = "MAKE SPACE"
 		end
 	elseif teammateHas then
 		local toGoal = flat(goal - ball)
@@ -1362,6 +1408,7 @@ local ballisticOk = pcall(function()
 	local chunk = assert(loadstring(source))
 	chunk()
 	ballisticInstance = env.GoalSnipe
+	if ballisticInstance then ballisticInstance.chaos = false end
 end)
 startAutoplay()
 if not ballisticOk or not ballisticInstance then playButton.Text = "Auto: ballistic load failed" end
