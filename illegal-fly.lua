@@ -1,5 +1,18 @@
 --[[
-    Illegal Soccer - Fly v4   (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v5   (Roblox / Delta executor, MuMu Player)
+
+    v5 (after the v4 SCAN dump): the character is driven by the new
+    ControllerManager + GroundController/AirController stack and the game's
+    CharacterControllers module (which has Suspend / Resume / IsSuspended).
+    v5 therefore:
+      * calls CharacterControllers.Suspend(character) when fly turns on (Resume
+        when it turns off) and freezes the ControllerManager controllers,
+      * ALSO feeds SetMoveCommand every tick with the flight vector,
+      * SNIFFS the game's Movement* remotes (MovementUpdate / MovementSnapshot /
+        MovementCorrection / MovementRehandshake) with a namecall hook so the
+        SCAN button now shows their real payload - that is the message the server
+        accepts if local writes are refused.
+    v4 notes:
 
     v3 wrote CFrame + velocity locally on an unanchored, supposedly client-owned
     root. It still snapped back on the player's screen and nobody else saw it move:
@@ -53,6 +66,23 @@ local ZERO = Vector3.new(0, 0, 0)
 
 local MODES = { "AUTO", "CFRAME", "SMALL", "VEL", "CTRL3D" }
 
+-- compact one-line description of a value (for the Movement remote sniffer)
+local function descVal(v, depth)
+  depth = depth or 0
+  local t = typ(v)
+  if t == "Vector3" or t == "Vector2" or t == "CFrame" or t == "Color3" or t == "UDim2" then return tostring(v) end
+  if t == "table" and depth < 2 then
+    local parts, n = {}, 0
+    for k, val in pairs(v) do
+      n = n + 1
+      if n > 10 then parts[#parts + 1] = "..."; break end
+      parts[#parts + 1] = tostring(k) .. "=" .. descVal(val, depth + 1)
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  return t .. ":" .. tostring(v)
+end
+
 local MOVER_CLASSES = {
   AlignPosition = true, AlignOrientation = true, LinearVelocity = true, AngularVelocity = true,
   VectorForce = true, VectorVelocity = true, Torque = true,
@@ -61,6 +91,8 @@ local MOVER_CLASSES = {
 
 local S = {
   on = false,
+  susp = nil, suspTried = nil, cmOff = 0,
+  sniff = {}, sniffBy = {}, sniffCount = 0, sniffErr = nil, sniffHooked = false,
   speed = 70,
   smooth = 12,
   look = false,
@@ -242,6 +274,33 @@ local function initRig(root, hum)
   S.moverScan = 0
   scanMovers()
   S.stateAt = os.clock()
+  -- v5: halt the game's own locomotion stack (CharacterControllers.Suspend + ControllerManager)
+  S.susp = "no-ctrl"
+  local ctrlS = getControllers()
+  if ctrlS then
+    if type(ctrlS.Suspend) == "function" then
+      local okS, errS = pcall(ctrlS.Suspend, root.Parent)
+      S.susp = okS and "suspended" or ("susp-err:" .. tostring(errS))
+    else
+      S.susp = "no-Suspend()"
+    end
+    if type(ctrlS.IsSuspended) == "function" then
+      local okQ, q = pcall(ctrlS.IsSuspended, root.Parent)
+      if okQ then S.susp = S.susp .. " is=" .. tostring(q) end
+    end
+  end
+  S.cmOff = 0
+  pcall(function()
+    local char = root.Parent
+    local cm = char and char:FindFirstChild("ControllerManager")
+    if cm then
+      for _, d in ipairs(cm:GetChildren()) do
+        if pcall(function() d.Enabled = false end) then S.cmOff += 1 end
+        pcall(function() d.Active = false end)
+      end
+      if pcall(function() cm.Enabled = false end) then S.cmOff += 1 end
+    end
+  end)
 end
 
 local function pushUi(now)
@@ -260,8 +319,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v4 %s  w %d  fight %d  ctrl %s  mov %d  owner %s",
-        S.effective, S.writes, S.fights, S.ctrl and "found" or "-", #S.movers, S.owner)
+      S.diag.Text = string.format("v5 %s w %d fight %d susp %s cm %d sniff %d owner %s",
+        S.effective, S.writes, S.fights, S.susp and string.sub(S.susp, 1, 4) or "-", S.cmOff, S.sniffCount, S.owner)
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -432,6 +491,12 @@ local function step(dt)
   local okO, o = pcall(function() return root:GetNetworkOwner() end)
   if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" end
 
+  -- v5: also feed the game's own controller the flight direction every tick,
+  -- so whichever path the server accepts (local physics or the controller) gets our motion
+  local ctrlM = getControllers()
+  if ctrlM and type(ctrlM.SetMoveCommand) == "function" then
+    pcall(ctrlM.SetMoveCommand, root.Parent, targetVel.Magnitude > 0.3 and targetVel.Unit or ZERO)
+  end
   S.root = root
   if mode == "VEL" then
     writeRoot(false, true)
@@ -465,19 +530,97 @@ local function onStepped(t, dt)
   end
 end
 
+-- ===== movement remote sniffer (v5) =====
+-- records the payloads the client sends through the Movement* remotes
+(function() end)()
+local MOVEMENT_REMOTES = { MovementUpdate = true, MovementSnapshot = true, MovementCorrection = true, MovementRehandshake = true }
+local function sniffName(nm)
+  if type(nm) ~= "string" then return false end
+  if MOVEMENT_REMOTES[nm] then return true end
+  return #nm > 8 and string.find(nm, "Movement", 1, true) ~= nil
+end
+local function recordFire(nm, ...)
+  S.sniffCount += 1
+  S.sniffBy[nm] = (S.sniffBy[nm] or 0) + 1
+  if #S.sniff < 12 then
+    local args = table.pack(...)
+    local parts = {}
+    for i = 1, args.n do parts[i] = descVal(args[i], 0) end
+    S.sniff[#S.sniff + 1] = nm .. " (" .. args.n .. " args): " .. table.concat(parts, " | ")
+  end
+end
+local function installSniff()
+  if S.sniffHooked then return end
+  S.sniffHooked = true
+  local wrap = (type(newcclosure) == "function" and newcclosure) or function(f) return f end
+  local okH, errH = pcall(function()
+    if type(hookmetamethod) == "function" then
+      local old
+      old = hookmetamethod(game, "__namecall", wrap(function(selfObj, ...)
+        local okM, method = pcall(function() return getnamecallmethod() end)
+        if okM and method == "FireServer" then
+          local nm = selfObj and selfObj.Name
+          if sniffName(nm) then
+            local ok, err = pcall(recordFire, nm, ...)
+            if not ok and not S.sniffErr then S.sniffErr = tostring(err) end
+          end
+        end
+        return old(selfObj, ...)
+      end))
+    elseif type(getrawmetatable) == "function" then
+      local mt = getrawmetatable(game)
+      local old = mt.__namecall
+      if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
+      mt.__namecall = wrap(function(selfObj, ...)
+        local okM, method = pcall(function() return getnamecallmethod() end)
+        if okM and method == "FireServer" then
+          local nm = selfObj and selfObj.Name
+          if sniffName(nm) then
+            local ok, err = pcall(recordFire, nm, ...)
+            if not ok and not S.sniffErr then S.sniffErr = tostring(err) end
+          end
+        end
+        return old(selfObj, ...)
+      end)
+      if type(setreadonly) == "function" then pcall(setreadonly, mt, true) end
+    else
+      error("no hookmetamethod / getrawmetatable")
+    end
+  end)
+  if not okH then S.sniffErr = tostring(errH); S.sniffHooked = false end
+end
+
 -- ===== scan =====
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v4 SCAN ===")
+  add("=== ILLEGAL FLY v5 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
     local char = root.Parent
     add("root=" .. root.Name .. " anchored=" .. tostring(root.Anchored) .. " massless=" .. tostring(root.Massless) .. " owner=" .. tostring(S.owner))
-    pcall(function()
+    add("flyOn=" .. tostring(S.on) .. " susp=" .. tostring(S.susp) .. " cmDisabled=" .. tostring(S.cmOff) .. " sniffHooked=" .. tostring(S.sniffHooked) .. " sniffErr=" .. tostring(S.sniffErr or "none"))
+    local okNO, errNO = pcall(function()
       local o = root:GetNetworkOwner()
-      add("GetNetworkOwner=" .. (o and o.Name or "nil(server)"))
+      add("GetNetworkOwner=" .. tostring(o and o.Name or "nil (no owner / server)"))
+    end)
+    if not okNO then add("GetNetworkOwner error: " .. tostring(errNO)) end
+    pcall(function()
+      local cm = root.Parent and root.Parent:FindFirstChild("ControllerManager")
+      if cm then
+        local parts = {}
+        for _, d in ipairs(cm:GetChildren()) do
+          local en = "?"
+          pcall(function() en = tostring(d.Enabled) end)
+          parts[#parts + 1] = d.Name .. "(" .. d.ClassName .. ",Enabled=" .. en .. ")"
+        end
+        local cen = "?"
+        pcall(function() cen = tostring(cm.Enabled) end)
+        add("ControllerManager(Enabled=" .. cen .. ") children: " .. table.concat(parts, ", "))
+      else
+        add("ControllerManager: none in character")
+      end
     end)
     if hum then
       add("humanoid: platformStand=" .. tostring(hum.PlatformStand) .. " walkspeed=" .. tostring(hum.WalkSpeed) .. " state=" .. tostring(hum:GetState()) .. " rootPart=" .. tostring(hum.RootPart and hum.RootPart.Name))
@@ -536,6 +679,14 @@ local function doScan()
   else
     add("Remotes: not found")
   end
+  do
+    local by = {}
+    for k, v in pairs(S.sniffBy) do by[#by + 1] = k .. "x" .. tostring(v) end
+    table.sort(by)
+    add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", "))
+    for i = 1, #S.sniff do add("  snf: " .. S.sniff[i]) end
+    if #S.sniff == 0 then add("  (no Movement* FireServer captured yet - walk around for a second, then SCAN again)") end
+  end
   local text = table.concat(out, "\n")
   print(text)
   pcall(function() if type(setclipboard) == "function" then setclipboard(text) end end)
@@ -573,6 +724,18 @@ local function setFly(on)
     end
     local ctrl = S.ctrl
     if ctrl and root and type(ctrl.SetMoveCommand) == "function" then pcall(ctrl.SetMoveCommand, root.Parent, ZERO) end
+    if ctrl and root and type(ctrl.Resume) == "function" then pcall(ctrl.Resume, root.Parent) end
+    if root then pcall(function()
+      local char = root.Parent
+      local cm = char and char:FindFirstChild("ControllerManager")
+      if cm then
+        for _, d in ipairs(cm:GetChildren()) do
+          pcall(function() d.Enabled = true end)
+          pcall(function() d.Active = true end)
+        end
+        pcall(function() cm.Enabled = true end)
+      end
+    end) end
     S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite = nil, nil, nil, nil, nil, nil
   end
   if refreshUi then refreshUi() end
@@ -655,7 +818,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v4"
+  title.Text = "ILLEGAL FLY  v5"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -865,6 +1028,7 @@ end
 loadCfg()
 local okUi, errUi = pcall(buildUi)
 if not okUi then warn("[IllegalFly] UI error: " .. tostring(errUi)) end
+installSniff()
 
 connect(UIS.InputBegan, onInputBegan)
 connect(UIS.InputEnded, onInputEnded)
@@ -882,4 +1046,4 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v4 loaded: press F (or tap FLY) to fly"
+return "Illegal Fly v5 loaded: press F (or tap FLY) to fly"
