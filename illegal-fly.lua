@@ -1,5 +1,17 @@
 --[[
-    Illegal Soccer - Fly v8   (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v9   (Roblox / Delta executor, MuMu Player)
+
+    v9 (after the v8 REC dump): the MovementUpdate buffer format is now KNOWN and
+    hard-coded instead of being measured at runtime:
+      bytes 0-1  u16 id (same value repeated in bytes 14-15)
+      bytes 2-3  i16 x * 32   (1/32 stud)
+      bytes 4-5  u16 y * 32
+      bytes 6-7  i16 z * 32
+      bytes 8-13 heading / state (untouched)
+    Every MovementUpdate sent while FLY is on now carry the flight position in
+    bytes 2-7, so the server (and everyone else's screen) gets our position.
+    The codec is checked live against the real position while not flying (the
+    diag line show codec ok/bad), and REC still work as a cross-check.
 
     v8 (after the v7 SCAN): the MovementUpdate payload is a 16-byte buffer that
     hold no f32/f64 position, so v7 could patch nothing. v8 MEASURE the format:
@@ -141,6 +153,7 @@ local S = {
   keys = {},
   holdUp = false, holdDown = false,
   gentle = true, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
+  codecOk = 0, codecBad = 0, codecErr = 0,
 }
 
 local function setp(obj, prop, value)
@@ -357,8 +370,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v8 %s w %d fight %d seen %d pat %d dec %s",
-        S.effective, S.writes, S.fights, S.bufSeen, S.bufPatched, S.dec and "YES" or "no (REC first)")
+      S.diag.Text = string.format("v9 %s w %d fight %d seen %d pat %d codec %d/%d",
+        S.effective, S.writes, S.fights, S.bufSeen, S.bufPatched, S.codecOk, S.codecOk + S.codecBad)
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -1001,22 +1014,55 @@ local function startRec()
   if S.status then S.status.Text = "REC: walk + jump once (FLY must be off)" end
 end
 
--- write the flight position into the outgoing buffer using the decoded fields
+-- ===== v9: the MovementUpdate buffer format, measured from the v8 REC dump =====
+-- 16-byte buffer (bytes counted from 0):
+--   bytes 0-1   u16   id / sequence (the same value is repeated in bytes 14-15)
+--   bytes 2-3   i16   x * 32      (1 stud = 32, so 0.03125 stud steps)
+--   bytes 4-5   u16   y * 32
+--   bytes 6-7   i16   z * 32
+--   bytes 8-13  heading / state (not touched)
+-- Fits 211 live samples to within +-0.02 studs on all three axes.
+local FIXED = { s = 32, xo = 2, yo = 4, zo = 6 }
+
+local function rd16(tb, off, signed)
+  local lo = tb[off + 1] or 0
+  local hi = tb[off + 2] or 0
+  local v = lo + hi * 256
+  if signed and v >= 32768 then v -= 65536 end
+  return v
+end
+
+local function wr16(tb, off, v)
+  if v < 0 then v = v + 65536 end
+  tb[off + 1] = v % 256
+  tb[off + 2] = math.floor(v / 256) % 256
+end
+
+local function decodeBufPos(tb)
+  if not tb or #tb < 8 then return nil end
+  return rd16(tb, FIXED.xo, true) / FIXED.s, rd16(tb, FIXED.yo, false) / FIXED.s, rd16(tb, FIXED.zo, true) / FIXED.s
+end
+
+-- write the flight position into the outgoing buffer (fixed codec, v9)
 local function patchBuf(b, pos)
-  if not S.dec then return nil end
+  if not pos then return nil end
   local tb = bytesOfBuf(b)
-  if not tb then return nil end
+  if not tb or #tb < 8 then return nil end
+  local xi = math.floor(pos.X * FIXED.s + 0.5)
+  local yi = math.floor(pos.Y * FIXED.s + 0.5)
+  local zi = math.floor(pos.Z * FIXED.s + 0.5)
+  if xi > 32767 then xi = 32767 elseif xi < -32768 then xi = -32768 end
+  if yi < 0 then yi = 0 elseif yi > 65535 then yi = 65535 end
+  if zi > 32767 then zi = 32767 elseif zi < -32768 then zi = -32768 end
   local ok = pcall(function()
-    for i = 1, 3 do
-      local f = S.dec[i]
-      local coord = (f.c == 1 and pos.X) or (f.c == 2 and pos.Y) or pos.Z
-      local val = math.floor(f.a * coord + f.b + 0.5)
-      if val < 0 then val = 0 end
-      if val > f.vmax then val = f.vmax end
-      setBits(tb, f.o, f.w, val)
-    end
+    wr16(tb, FIXED.xo, xi)
+    wr16(tb, FIXED.yo, yi)
+    wr16(tb, FIXED.zo, zi)
   end)
   if not ok then return nil end
+  if rd16(tb, FIXED.xo, true) ~= xi or rd16(tb, FIXED.yo, false) ~= yi or rd16(tb, FIXED.zo, true) ~= zi then
+    return nil
+  end
   local okN, nb = pcall(function()
     local nbuf = buffer.create(#tb)
     for i = 1, #tb do buffer.writeu8(nbuf, i - 1, tb[i]) end
@@ -1065,8 +1111,20 @@ local function capturePacket(nm, ...)
           }
         end
       end
-      -- v8 FLY: rewrite the outgoing buffer with our flight position
-      if S.dec and S.on and S.pos then
+      -- v9: check the fixed codec against the real position while not flying
+      if capPos and not S.on then
+        local tv = bytesOfBuf(b)
+        if tv and #tv >= 8 then
+          local dx, dy, dz = decodeBufPos(tv)
+          if dx then
+            local e = math.abs(dx - capPos.X) + math.abs(dy - capPos.Y) + math.abs(dz - capPos.Z)
+            S.codecErr = e
+            if e < 0.5 then S.codecOk += 1 else S.codecBad += 1 end
+          end
+        end
+      end
+      -- v9 FLY: rewrite the outgoing buffer with our flight position
+      if S.on and S.pos then
         local nb = patchBuf(b, S.pos)
         if nb then
           S.bufPatched += 1
@@ -1257,7 +1315,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v8 SCAN ===")
+  add("=== ILLEGAL FLY v9 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -1350,9 +1408,7 @@ local function doScan()
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
-    add("DEC " .. (S.dec and string.format("x=bits[%d..%d) y=bits[%d..%d) z=bits[%d..%d) a=%.5f,%.5f,%.5f",
-      S.dec[1].o, S.dec[1].o + S.dec[1].w, S.dec[2].o, S.dec[2].o + S.dec[2].w, S.dec[3].o, S.dec[3].o + S.dec[3].w,
-      S.dec[1].a, S.dec[2].a, S.dec[3].a) or "none (press REC 5s with FLY off, then paste the clipboard)") .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
+    add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
     for i = 1, #S.samples do
       local sm = S.samples[i]
       add("  sample " .. i .. " " .. tostring(sm.nm) .. " n=" .. tostring(sm.n) .. " capPos=" .. (sm.pos and tostring(sm.pos) or "nil") .. " capVel=" .. (sm.vel and tostring(sm.vel) or "nil"))
