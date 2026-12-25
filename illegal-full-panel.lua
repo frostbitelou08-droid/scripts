@@ -256,7 +256,15 @@ local lastMove = 0
 local renderMoveConnection, simulationMoveConnection
 
 local ownedMove
+local vimOk, vim = pcall(game.GetService, game, "VirtualInputManager")
+local sprintHeld = false
+local function autoSprint(on)
+	if on == sprintHeld or not vimOk or not vim then return end
+	local ok = pcall(function() vim:SendKeyEvent(on, Enum.KeyCode.LeftShift, false, game) end)
+	if ok then sprintHeld = on end
+end
 local function stopMoving()
+	autoSprint(false)
 	if moveChar and ownedMove and controllers and type(controllers.GetMoveCommand) == "function" then
 		local ok, current = pcall(controllers.GetMoveCommand, moveChar)
 		if ok and typeof(current) == "Vector3" and (current - ownedMove).Magnitude < 0.05 then
@@ -455,7 +463,7 @@ local function playTick()
 	local target, mode
 	if carrying then
 		target, mode = goal, "CARRY"
-		if goalVector.Magnitude <= 35 and not chargingShot then
+		if goalVector.Magnitude <= 55 and not chargingShot then
 			if not tryShot(goal) then mode = "NO SHOT CONTROL" end
 		end
 	elseif teammateHas then
@@ -487,10 +495,11 @@ local function playTick()
 	-- Score several routes and choose one with space around opponents.
 	local desired = delta.Unit
 	local bestDirection, bestScore = desired, -math.huge
-	for _, angle in ipairs({0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35}) do
+	for _, angle in ipairs({0, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45}) do
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
-		local score = candidate:Dot(desired) * 6
+		local score = candidate:Dot(desired) * 5
+		if carrying then score += math.sin(os.clock() * 3.5) * angle * 1.2 end
 		for _, other in ipairs(Players:GetPlayers()) do
 			if isOpponent(other) and not (enemyHas and other == holder) then
 				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
@@ -504,17 +513,7 @@ local function playTick()
 	end
 	if moveChar and moveChar ~= character then stopMoving() end
 	local ok = pcall(controllers.SetMoveCommand, character, bestDirection)
-	if ok then moveChar, ownedMove = character, bestDirection end
-	if carrying then
-		for _, other in ipairs(Players:GetPlayers()) do
-			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if r and isOpponent(other) and flat(r.Position - root.Position).Magnitude <= 6 then
-				if not dodge or not controls then getDodgeModules() end
-				if dodge and controls then fireDodge() end
-				break
-			end
-		end
-	end
+	if ok then moveChar, ownedMove = character, bestDirection; autoSprint(true) end
 end
 
 playButton.Activated:Connect(function()
