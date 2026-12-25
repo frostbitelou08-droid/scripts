@@ -11,7 +11,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 286)
+panel.Size = UDim2.fromOffset(220, 338)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -34,7 +34,13 @@ local staminaButton = makeButton("Stamina: OFF", 8)
 local dodgeButton = makeButton("Auto Dodge: OFF", 60)
 local playButton = makeButton("Auto Play: OFF", 112)
 local goalButton = makeButton("Goal: AUTO", 164)
-local stopButton = makeButton("UNEXECUTE [H]", 216)
+local pickupButton = makeButton("Pickup Dodge: ON", 216)
+local stopButton = makeButton("UNEXECUTE [H]", 268)
+local pickupDodge = true
+pickupButton.Activated:Connect(function()
+	pickupDodge = not pickupDodge
+	pickupButton.Text = pickupDodge and "Pickup Dodge: ON" or "Pickup Dodge: OFF"
+end)
 local invertGoal = false
 goalButton.Activated:Connect(function()
 	invertGoal = not invertGoal
@@ -804,10 +810,15 @@ local function playTick()
 		elseif age < 0.75 then feint = -feintSide * 0.9 end
 	end
 	local bestDirection, bestScore = desired, -math.huge
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = {character}
 	for _, angle in ipairs({0, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45, 2.1, -2.1, math.pi}) do
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * (passive and 1.5 or 5)
+		local hit = workspace:Raycast(root.Position, candidate * 4, rayParams)
+		if hit and hit.Instance and hit.Instance.CanCollide then score -= 20 end
 		if carrying then score += feint * angle * 4 end
 		for _, other in ipairs(Players:GetPlayers()) do
 			if isOpponent(other) and not (enemyHas and other == holder) then
@@ -862,7 +873,7 @@ end)
 dodgeButton.Activated:Connect(function()
 	if dodgeEnabled then
 		dodgeEnabled = false
-		table.clear(attacks)
+		if not playing then table.clear(attacks) end
 		dodgeButton.Text = "Auto Dodge: OFF"
 	elseif getDodgeModules() then
 		dodgeEnabled = true
@@ -892,7 +903,7 @@ attackConnection = RunService.Heartbeat:Connect(function()
 			local ok, owner = pcall(renderer.GetOwnedUserId)
 			if ok then
 				local carrying = owner == player.UserId
-				if carrying and not hadPossession and dodge and controls then fireDodge(true) end
+				if carrying and not hadPossession and pickupDodge and dodge and controls then fireDodge(true) end
 				hadPossession = carrying
 			end
 		end
