@@ -544,6 +544,7 @@ local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
 local shotStarted, shotSnapUntil = 0, 0
 local shotAimTarget
+local shotRunDirection
 local shotFinalizing = false
 local shotPhase = "idle"
 local shotProtocolUntil = 0
@@ -576,6 +577,7 @@ local function finishShotVisual()
 	releaseMouse()
 	chargingShot = false
 	shotPhase = "idle"
+	shotRunDirection = nil
 	local cam = workspace.CurrentCamera
 	if cam and shotCameraFov then cam.FieldOfView = shotCameraFov end
 	shotCameraFov = nil
@@ -875,7 +877,20 @@ local function playTick()
 	if not goal then stopMoving(); playButton.Text = "Auto: waiting for team"; return end
 	if chargingShot then
 		local direction = saferShotRun(character, root, goal)
+		local owner, ball, known = ballInfo()
+		if known and not owner and ball then
+			local towardBall = flat(ball - root.Position)
+			if towardBall.Magnitude > 1.5 and towardBall.Magnitude < 24 then
+				local blended = towardBall.Unit * 0.8 + (direction or towardBall.Unit) * 0.2
+				if blended.Magnitude > 0.01 then direction = blended.Unit end
+			end
+		end
 		if direction then
+			if shotRunDirection then
+				local smooth = shotRunDirection:Lerp(direction, 0.15)
+				if smooth.Magnitude > 0.01 then direction = smooth.Unit end
+			end
+			shotRunDirection = direction
 			local ok = pcall(controllers.SetMoveCommand, character, direction)
 			if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
 		end
@@ -983,6 +998,7 @@ local function playTick()
 		if shotTarget and (shotClearance >= 3.5 or keeperDiving or useLob) and not chargingShot then
 			if tryShot(shotTarget, keeperDiving, useLob) then
 				local direction = saferShotRun(character, root, goal)
+				shotRunDirection = direction
 				if direction then
 					local ok = pcall(controllers.SetMoveCommand, character, direction)
 					if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
