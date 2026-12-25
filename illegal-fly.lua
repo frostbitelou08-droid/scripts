@@ -1,5 +1,11 @@
 --[[
-    Illegal Soccer - Fly v6   (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v7   (Roblox / Delta executor, MuMu Player)
+
+    v7 (after the v6 SCAN): MovementUpdate's payload is an opaque Luau "buffer"
+    (args: buffer, character, nil) - v6 found no Vector3 in it so nothing was ever
+    sent. v7 finds the character's position inside that buffer as an f32 x,y,z
+    triple and, while flying, writes the flight position into the buffer IN PLACE
+    before the game fires it, so the game's own MovementUpdate carries our spot.
 
     v6 (after the v5 SCAN): MovementUpdate is the remote the game fires ~30x/s
     to the server. v5 counted those 710 calls but stored no payload; v6 stores
@@ -104,6 +110,7 @@ local S = {
   sniff = {}, sniffBy = {}, sniffCount = 0, sniffErr = nil, sniffHooked = false,
   samples = {}, inbound = {}, inboundHooked = 0, inHook = false, slotPos = nil, slotVel = nil,
   sentMove = 0, send = true, sendBtn = nil, lastNm = nil, lastN = 0, lastPos = nil, lastVel = nil,
+  bufOffs = nil, bufPatched = 0, bufPk = 0, bufHex = nil, bufLen = 0, bufSeen = 0, bufErr = nil, bufPatchOn = true, bufLast = 0,
   speed = 70,
   smooth = 12,
   look = false,
@@ -330,8 +337,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v6 %s w %d fight %d sniff %d send %d slot %s",
-        S.effective, S.writes, S.fights, S.sniffCount, S.sentMove, S.slotPos and "ok" or "-")
+      S.diag.Text = string.format("v7 %s w %d fight %d sniff %d buf %d off %s pat %d",
+        S.effective, S.writes, S.fights, S.sniffCount, S.bufSeen, S.bufOffs and (tostring(#S.bufOffs) .. "@" .. tostring(S.bufOffs[1])) or "-", S.bufPatched)
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -624,6 +631,131 @@ local function setPath(val, segs, idx, newVal)
   return copy
 end
 
+-- ===== MovementUpdate buffer decode (v7) =====
+-- The server only hears where we are through MovementUpdate, and its payload is an
+-- opaque Luau buffer (args: buffer, character, nil). v6 looked for a Vector3 argument
+-- and found none, so nothing was sent. v7 reads the buffer as raw bytes, finds the
+-- character position inside it as a float x,y,z triple, and while flying writes the
+-- flight position into the buffer IN PLACE before the game fires it.
+local function bufLen(b)
+  if type(b) ~= "buffer" then return 0 end
+  local t = type(buffer)
+  if t == "table" or t == "userdata" then
+    if type(buffer.len) == "function" then
+      local ok, n = pcall(buffer.len, b)
+      if ok and type(n) == "number" then return n end
+    end
+  end
+  local ok2, n2 = pcall(function() return #b end)
+  if ok2 and type(n2) == "number" then return n2 end
+  return 0
+end
+
+local function bufHex(b, count)
+  if type(b) ~= "buffer" then return "not a buffer (" .. type(b) .. ")" end
+  local n = bufLen(b)
+  if n == 0 then return "empty" end
+  local ok, res = pcall(function()
+    local t = {}
+    for i = 0, math.min(n, count) - 1 do t[#t + 1] = string.format("%02x", buffer.readu8(b, i)) end
+    return table.concat(t, " ")
+  end)
+  if ok then return res end
+  return "hexErr:" .. tostring(res)
+end
+
+local function bufHasLib()
+  local t = type(buffer)
+  return (t == "table" or t == "userdata") and type(buffer.readf32) == "function" and type(buffer.writef32) == "function"
+end
+
+-- every f32 x,y,z triple in the buffer that sits within tol (summed abs error) of pos
+local function bufFindPos32(b, pos, tol, maxOut)
+  if type(b) ~= "buffer" or not pos then return nil, "no buffer/pos" end
+  if not bufHasLib() then return nil, "no buffer library" end
+  local rf = buffer.readf32
+  local n = bufLen(b)
+  if n < 12 then return nil, "len " .. tostring(n) .. " < 12" end
+  local bx, by, bz = pos.X, pos.Y, pos.Z
+  local found = {}
+  for off = 0, n - 12 do
+    local ok, x, y, z = pcall(function() return rf(b, off), rf(b, off + 4), rf(b, off + 8) end)
+    if ok then
+      local e = math.abs(x - bx) + math.abs(y - by) + math.abs(z - bz)
+      if e <= tol then found[#found + 1] = { off = off, e = e } end
+    end
+  end
+  if #found == 0 then return nil, "no f32 triple within " .. tostring(tol) .. " in " .. tostring(n) .. " bytes" end
+  table.sort(found, function(p, q) return p.e < q.e end)
+  local out = {}
+  for i = 1, math.min(#found, maxOut or 6) do out[i] = found[i].off end
+  return out, string.format("f32 hits=%d bestErr=%.3f", #found, found[1].e)
+end
+
+-- same for f64 triples
+local function bufFindPos64(b, pos, tol, maxOut)
+  if type(b) ~= "buffer" or not pos then return nil, "no buffer/pos" end
+  local t = type(buffer)
+  if not (t == "table" or t == "userdata") or type(buffer.readf64) ~= "function" then return nil, "no readf64" end
+  local rf = buffer.readf64
+  local n = bufLen(b)
+  if n < 24 then return nil, "len < 24" end
+  local bx, by, bz = pos.X, pos.Y, pos.Z
+  local found = {}
+  for off = 0, n - 24 do
+    local ok, x, y, z = pcall(function() return rf(b, off), rf(b, off + 8), rf(b, off + 16) end)
+    if ok then
+      local e = math.abs(x - bx) + math.abs(y - by) + math.abs(z - bz)
+      if e <= tol then found[#found + 1] = { off = off, e = e } end
+    end
+  end
+  if #found == 0 then return nil, "no f64 triple" end
+  table.sort(found, function(p, q) return p.e < q.e end)
+  local out = {}
+  for i = 1, math.min(#found, maxOut or 6) do out[i] = found[i].off end
+  return out, string.format("f64 hits=%d bestErr=%.3f", #found, found[1].e)
+end
+
+local function bufPatch(b, offs, pos, wide)
+  if type(b) ~= "buffer" or type(offs) ~= "table" or not pos then return 0 end
+  if wide then
+    local wf = buffer.writef64
+    if type(wf) ~= "function" then return 0 end
+    local n = bufLen(b)
+    local c = 0
+    for i = 1, #offs do
+      local off = offs[i]
+      if off >= 0 and off + 24 <= n then
+        if pcall(wf, b, off, pos.X) and pcall(wf, b, off + 8, pos.Y) and pcall(wf, b, off + 16, pos.Z) then c += 1 end
+      end
+    end
+    return c
+  end
+  local wf = buffer.writef32
+  if type(wf) ~= "function" then return 0 end
+  local n = bufLen(b)
+  local c = 0
+  for i = 1, #offs do
+    local off = offs[i]
+    if off >= 0 and off + 12 <= n then
+      if pcall(wf, b, off, pos.X) and pcall(wf, b, off + 4, pos.Y) and pcall(wf, b, off + 8, pos.Z) then c += 1 end
+    end
+  end
+  return c
+end
+
+local function bufReadTriple(b, off, wide)
+  if type(b) ~= "buffer" or type(off) ~= "number" then return nil end
+  if wide then
+    local ok, x, y, z = pcall(function() return buffer.readf64(b, off), buffer.readf64(b, off + 8), buffer.readf64(b, off + 16) end)
+    if ok then return Vector3.new(x, y, z) end
+    return nil
+  end
+  local ok, x, y, z = pcall(function() return buffer.readf32(b, off), buffer.readf32(b, off + 4), buffer.readf32(b, off + 8) end)
+  if ok then return Vector3.new(x, y, z) end
+  return nil
+end
+
 local function capturePacket(nm, ...)
   local packed = table.pack(...)
   S.sniffCount += 1
@@ -644,6 +776,39 @@ local function capturePacket(nm, ...)
   S.lastN = packed.n
   S.lastPos = capPos
   S.lastVel = capVel
+  -- v7: MovementUpdate's payload is a raw buffer - find our position in it and,
+  -- while flying, patch the flight position into it before the game fires it
+  if nm == "MovementUpdate" and packed.n >= 1 then
+    local b = packed[1]
+    if typ(b) == "buffer" then
+      S.bufSeen += 1
+      S.bufLen = bufLen(b)
+      if not S.bufHex then S.bufHex = bufHex(b, 110) end
+      if (not S.bufOffs) and capPos then
+        S.bufPk += 1
+        if S.bufPk % 5 == 1 then
+          local offs, info = bufFindPos32(b, capPos, 3, 6)
+          if offs then
+            S.bufOffs, S.bufWide = offs, false
+            print("[IllegalFly] MovementUpdate position offset(s) = " .. table.concat(offs, ",") .. " (" .. tostring(info) .. ")")
+          else
+            local offs64, info64 = bufFindPos64(b, capPos, 3, 6)
+            if offs64 then
+              S.bufOffs, S.bufWide = offs64, true
+              print("[IllegalFly] MovementUpdate position offset(s) [f64] = " .. table.concat(offs64, ",") .. " (" .. tostring(info64) .. ")")
+            else
+              S.bufErr = tostring(info) .. " / " .. tostring(info64)
+            end
+          end
+        end
+      end
+      if S.bufOffs and S.on and S.pos and S.bufPatchOn and S.effective ~= "CTRL3D" then
+        local done = bufPatch(b, S.bufOffs, S.pos, S.bufWide)
+        S.bufLast = done
+        if done > 0 then S.bufPatched += 1 end
+      end
+    end
+  end
   if #S.samples < 4 then
     local sm = { nm = nm, n = packed.n, at = os.clock(), pos = capPos, vel = capVel, args = packed }
     local okC, vecs = pcall(collectVecs, packed, {}, {}, 0)
@@ -799,7 +964,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v6 SCAN ===")
+  add("=== ILLEGAL FLY v7 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -890,6 +1055,8 @@ local function doScan()
     table.sort(by)
     add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", ") .. " err=" .. tostring(S.sniffErr or "none") .. " inboundRemotes=" .. tostring(S.inboundHooked))
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
+    add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
+    if S.bufHex then add("  bufHex: " .. S.bufHex) end
     for i = 1, #S.samples do
       local sm = S.samples[i]
       add("  sample " .. i .. " " .. tostring(sm.nm) .. " n=" .. tostring(sm.n) .. " capPos=" .. (sm.pos and tostring(sm.pos) or "nil") .. " capVel=" .. (sm.vel and tostring(sm.vel) or "nil"))
@@ -1043,7 +1210,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v6"
+  title.Text = "ILLEGAL FLY  v7"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -1282,7 +1449,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v6 loaded: press F (or tap FLY) to fly"
+return "Illegal Fly v7 loaded: press F (or tap FLY) to fly"
 
 
 
