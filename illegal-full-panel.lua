@@ -156,7 +156,7 @@ local function getDodgeModules()
 end
 
 local function dodgeTick()
-	if not (dodgeEnabled or playing) or os.clock() - lastDodge < 0.3 then return end
+	if not (dodgeEnabled or playing) or os.clock() - lastDodge < 0.4 then return end
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -172,7 +172,7 @@ local function dodgeTick()
 		and type(constants.TotalMotionSeconds) == "number" then
 		for _, other in ipairs(Players:GetPlayers()) do
 			local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 16 then
+			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 12 then
 				local ok, untilTime = pcall(slide.GetSlidingUntil, other.Character)
 				if ok and type(untilTime) == "number" then
 					local age = now - (untilTime - constants.TotalMotionSeconds)
@@ -197,10 +197,6 @@ local function dodgeTick()
 			local offset = flat(root.Position - otherRoot.Position)
 			local distance = offset.Magnitude
 			local direction = attack.direction or flat(otherRoot.CFrame.LookVector)
-			if attack.kind == "slide" and not attack.direction then
-				local slideVelocity = flat(otherRoot.AssemblyLinearVelocity)
-				if slideVelocity.Magnitude >= 4 then direction = slideVelocity end
-			end
 			if direction.Magnitude > 0.01 then direction = direction.Unit end
 			local facing = distance > 0.01 and direction:Dot(offset.Unit) or 1
 			local danger = false
@@ -210,23 +206,16 @@ local function dodgeTick()
 				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
 				-- If the start event was missed, allow a nearby released kick.
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
-				local relative = flat(otherRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
-				local lead = relative.Magnitude > 0.1 and math.clamp(offset:Dot(relative) / relative:Dot(relative), 0, 0.25) or 0
-				local predicted = offset - relative * lead
-				local projectedFacing = predicted.Magnitude > 0.01 and direction:Dot(predicted.Unit) or 1
-				danger = fresh and charged and predicted.Magnitude <= 7.5 and projectedFacing >= 0.38
-			elseif attack.kind == "slide" and distance <= 16 then
+				danger = fresh and charged and distance <= 8 and facing >= 0.55
+			elseif attack.kind == "slide" and distance <= 12 and facing >= 0.4 then
 				local age = math.max(0, now - attack.started)
-				local closing = flat(otherRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
-				local t = closing.Magnitude > 0.1 and math.clamp(offset:Dot(closing) / closing:Dot(closing), 0, 0.45) or 0
-				if t <= 0.38 and (offset - closing * t).Magnitude <= 5.3 and (facing >= 0.2 or closing.Magnitude >= 4) then danger = true end
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
 					local first = constants.HitboxDelaySeconds
 					local span = constants.HitboxSeconds
 					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
 						local beginAt = math.max(age, first)
-						local endAt = math.min(first + span, age + 0.38)
+						local endAt = math.min(first + span, age + 0.25)
 						local box = hitboxes and hitboxes.SlideTackle
 						local radius = 4.5
 						if type(box) == "table" and typeof(box.Size) == "Vector3" then
