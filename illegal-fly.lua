@@ -1,5 +1,25 @@
 --[[
-    Illegal Soccer - Fly v20  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v21  (Roblox / Delta executor, MuMu Player)
+
+    v21 (after the v20 SCAN - the alt rose, then the game pulled it back down):
+      * THE STREAM WAS CRAWLING AT 4 studs/s. v20's auto-slow cut netMax to 6 and
+        SAVED it; loadCfg() then loaded 4. With the stream that slow the root never
+        followed it (rootPos y 1.96 vs netPos y 3.94, tp=70 resets). v21: the auto-slow
+        has a floor of 16, recovers +15% up to 30 after 2 s without new corrections,
+        and a saved value below 20 is ignored.
+      * THE PACKET SAID "STANDING STILL" WHILE FLYING. PATCHST v20 showed
+        bytes 9-14 = [0 0 0 142 128 0]: mode AUTO only wrote the move direction,
+        vertical speed and air-state bytes once the stream was above the ground, so
+        every ground-level packet still said "grounded, standing still" while the
+        position said otherwise. AUTO now write the FULL motion block on every
+        packet while FLY is on: dir x20 (scaled by the stream's horizontal speed),
+        vy x2, air 1 rising / 2 airborne / 0 grounded - position and motion agree.
+      * HOVER WITH NO BALL: with no ball in range the target stayed at standing
+        height (stream y 3.94 = ground), so the alt never left the ground. It now
+        hover at ground + 5 studs, so pressing F lift off even with no ball around.
+      * A server correction is no longer treated as a game teleport: a root jump
+        only reset the stream when no MovementCorrection arrived in the last 0.5 s
+        (or the jump was > 25 studs).
 
     v20 (after the v19 SCAN + "in the air the character stays still but can turn"):
       * ROOT CAUSE of "stays still in the air": the new Roblox character rig is
@@ -282,7 +302,7 @@ local S = {
   holdUp = false, holdDown = false,
   gentle = false, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
-  netPos = nil, netLast = 0, netMax = 20, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
+  netPos = nil, netLast = 0, netMax = 30, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
   pktMode = "AUTO", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
   patchSt = nil, standOff = nil, floorTick = 0, camOff = nil,
   lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
@@ -320,7 +340,8 @@ local function loadCfg()
       if t:find('"look"%s*:%s*true') then S.look = true end
       if t:find('"auto"%s*:%s*false') then S.auto = false end
       local nm = t:match('"netMax"%s*:%s*([%d%.]+)')
-      if nm then S.netMax = math.clamp(tonumber(nm) or 30, 4, 140) end
+      -- v21: ignore crushed saved speeds (v20 saved 6 and loaded 4 -> crawl)
+      if nm then S.netMax = math.clamp(tonumber(nm) or 30, 20, 140) end
       if t:find('"airFlag"%s*:%s*true') then S.airFlag = true end
       local pmd = t:match('"pkt"%s*:%s*"(%u+)"')
       -- v19: AUTO is the default (POS saves from v18 map to AUTO = pos on the ground,
@@ -552,7 +573,7 @@ S.advanceNet = function(now)
   local oldNet = S.netPos
   local delta = S.pos - S.netPos
   local dist = delta.Magnitude
-  if dist < 0.001 then S.netVY = 0; S.netDirX, S.netDirZ = 0, 0; return end
+  if dist < 0.001 then S.netVY = 0; S.netDirX, S.netDirZ = 0, 0; S.netSpeedH = 0; return end
   local lim = (S.netMax or 45) * dt
   if lim < 0.02 then lim = 0.02 end
   if dist <= lim then
@@ -568,6 +589,7 @@ S.advanceNet = function(now)
   local ddx, ddz = S.netPos.X - oldNet.X, S.netPos.Z - oldNet.Z
   local ddm = math.sqrt(ddx * ddx + ddz * ddz)
   if ddm > 1e-4 then S.netDirX, S.netDirZ = ddx / ddm, ddz / ddm else S.netDirX, S.netDirZ = 0, 0 end
+  S.netSpeedH = ddm / dt
   S.netSent += 1
 end
 
@@ -674,7 +696,7 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v20 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d %s",
+      S.diag.Text = string.format("v21 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d %s",
         S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 45, S.srvCorr, S.tpCount or 0, S.bufPatched,
         S.pktMode or "FULL")
     else
@@ -752,6 +774,18 @@ local function steer(curPos, root, hum, now)
         end
       end
     end
+    -- v21: no ball in range -> hold a visible hover (ground + 5) instead of sagging
+    -- back onto standing height, so pressing F lift off even with no ball around.
+    if targetVel == ZERO then
+      local gyH = S.groundY
+      if gyH then
+        local hoverY = gyH + math.max(S.hover or 4.5, 5)
+        local dyH = hoverY - curPos.Y
+        if math.abs(dyH) > 0.3 then
+          targetVel = Vector3.new(0, math.clamp(dyH * 4, -speed, speed), 0)
+        end
+      end
+    end
   end
   return targetVel
 end
@@ -813,7 +847,9 @@ local function step(dt)
   -- game moved us: snap the whole stream onto the new spot.
   if S.lastRootPos then
     local rj = (root.Position - S.lastRootPos).Magnitude
-    if rj > 8 then
+    -- v21: a server correction also jump the root; only a real game teleport
+    -- (faceoff/goal, no correction in the last 0.5 s, or a huge jump) reset the stream
+    if rj > 8 and ((now - (S.srvAt or -9) > 0.5) or rj > 25) then
       S.tpCount = (S.tpCount or 0) + 1
       S.pos = root.Position
       S.netPos = root.Position
@@ -891,15 +927,24 @@ local function step(dt)
     end
   end
   -- v20: the server pull us back only above a certain speed (user test). Every 1.5 s
-  -- look at whether new corrections arrived; if they did, slow the stream x0.8.
+  -- look at whether new corrections arrived; if they did, slow the stream x0.85.
+  -- v21: floor 16 (was 6 -> the stream crawled at 4/s) and recover +15% up to 30
+  -- after 2 s without new corrections.
   if now - (S.adaptAt or 0) > 1.5 then
     S.adaptAt = now
     local c = S.srvCorr or 0
     if (S.adaptCorr or 0) ~= c then
       S.adaptCorr = c
-      if (S.netMax or 45) > 6 then
-        S.netMax = math.max(6, (S.netMax or 45) * 0.8)
+      S.adaptCalm = 0
+      if (S.netMax or 30) > 16 then
+        S.netMax = math.max(16, (S.netMax or 30) * 0.85)
         S.adaptCut = (S.adaptCut or 0) + 1
+      end
+    else
+      S.adaptCalm = (S.adaptCalm or 0) + 1
+      if S.adaptCalm >= 2 and (S.netMax or 30) < 30 then
+        S.netMax = math.min(30, (S.netMax or 30) * 1.15)
+        S.adaptCalm = 0
       end
     end
   end
@@ -1551,18 +1596,21 @@ local function patchBuf(b, pos)
       if v > 127 then v = 127 elseif v < -128 then v = -128 end
       return v % 256
     end
-    local above = (S.groundY and pos.Y > S.groundY + 0.35) or math.abs(S.netVY or 0) > 2.5
-    if am and ab and #tb >= 16 and pm == "FULL" then
-      for i = 1, 6 do
-        if am[i] then tb[8 + i] = ab[i] end
-      end
-    elseif (pm == "FULL" or (pm == "AUTO" and above)) and #tb >= 16 then
+    local above = (S.groundY and pos.Y > S.groundY + 0.25) or math.abs(S.netVY or 0) > 2
+    -- v21: write the motion block on EVERY packet while flying (AUTO or FULL). v20's
+    -- AUTO skipped it below ground + 0.35, so the packet still said "standing still
+    -- on the ground" while the position said otherwise and the server pinned y down.
+    if (pm == "FULL" or pm == "AUTO") and #tb >= 16 then
       local vy = S.netVY or 0
-      tb[9] = s8((S.netDirX or 0) * 20)
-      tb[11] = s8((S.netDirZ or 0) * 20)
+      local dx, dz = S.netDirX or 0, S.netDirZ or 0
+      -- the stream move along its direction at S.netMax; the game itself send the
+      -- stick as 1.0 x 20, so scale by how fast the stream is really going
+      local stick = math.clamp((S.netSpeedH or 0) / 25.6, 0, 1.5)
+      if stick < 0.05 then stick = 0 end
+      tb[9] = s8(dx * stick * 20)
+      tb[11] = s8(dz * stick * 20)
       tb[10] = s8(vy * 2)
-      local gy = S.groundY
-      local airb = (gy and pos.Y > gy + 0.35) or math.abs(vy) > 2.5
+      local airb = above
       tb[14] = (not airb) and 0 or ((vy > 8) and 1 or 2)
     end
     S.patchSt = string.format("%s %d %d %d %d %d %d", pm, tb[9], tb[10], tb[11], tb[12], tb[13], tb[14])
@@ -1991,7 +2039,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v20 SCAN ===")
+  add("=== ILLEGAL FLY v21 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -2090,11 +2138,11 @@ local function doScan()
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
   add("v18 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
-    add("PATCHST v20: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
+    add("PATCHST v21: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v20: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0))
+    add("STREAM v21: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -2605,7 +2653,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v20 loaded: press F (or tap FLY) - whole-rig PivotTo drive, stream 20/s + auto-slow"
+return "Illegal Fly v21 loaded: press F (or tap FLY) - stream 30/s, full motion packet, hover lift"
 
 
 
