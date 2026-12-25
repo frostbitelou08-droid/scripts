@@ -1,6 +1,22 @@
 --[[
     Illegal Soccer - Fly v10  (Roblox / Delta executor, MuMu Player)
 
+    v11 (after the v10 SCAN): the patched packets DO reach the server - the main
+    could see the alt slide around, but not go up: the server only trust the y
+    when the state bytes (8-13) say "airborne", and the root kept being yanked
+    back by the game's own controller that v8 left running. v11:
+      * SUSPEND the game's controller while flying again (CharacterControllers.
+        Suspend + ControllerManager off + PlatformStand) - safe now that the
+        packets carry the position; the controller is resumed on FLY off.
+      * The local-revert slowdown that crushed netMax to 4 is gone (only a real
+        server MovementCorrection slow the stream now); default 60 studs/s.
+      * Learn the AIRBORNE state bytes from the game's own packets while FLY is
+        off (grounded vs FloorMaterial Air) and write them into the packet while
+        flying, so the server take our y.
+      * If the game stop firing MovementUpdate while suspended, fire the packet
+        ourselves (same buffer shape, fresh sequence id) at 30/s.
+      * SUSP button on the panel to toggle the controller suspension live.
+
     v10 (after the v9 flying scans): the codec was right and the game did send
     our flight position, but the server kept putting the character back. v9 moved
     the local character 70 studs/s and told the server about it in one jump; the
@@ -163,9 +179,11 @@ local S = {
   conns = {},
   keys = {},
   holdUp = false, holdDown = false,
-  gentle = true, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
+  gentle = false, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
-  netPos = nil, netLast = 0, netMax = 34, netReverts = 0, netResync = 0, netSent = 0,
+  netPos = nil, netLast = 0, netMax = 60, netReverts = 0, netResync = 0, netSent = 0,
+  lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
+  suspAt = 0, resumeAt = 0, gState = nil, airBytes = nil, airMask = nil, gHits = 0, airHits = 0, suspBtn = nil,
   srvCorr = 0, srvSnap = 0, srvEcho = 0, srvPos = nil, srvAt = 0, srvLines = {}, netLabel = nil,
 }
 
@@ -281,6 +299,47 @@ local function disableMovers()
   end
 end
 
+-- v11: put the game's own controller out of the fight while we fly (suspend) and put
+-- it back when we stop. v5/v7 froze because the packet carried no position yet; now
+-- it does, so suspending is safe: local writes stick and the server get our spot.
+local function applySusp(root, suspend)
+  if not root or not root.Parent then return "no-rig" end
+  local res = "kept"
+  local ctrlS = getControllers()
+  if ctrlS then
+    if suspend and type(ctrlS.Suspend) == "function" then
+      local okS, errS = pcall(ctrlS.Suspend, root.Parent)
+      res = okS and "suspended" or ("susp-err:" .. tostring(errS))
+    elseif (not suspend) and type(ctrlS.Resume) == "function" then
+      local okR, errR = pcall(ctrlS.Resume, root.Parent)
+      res = okR and "resumed" or ("res-err:" .. tostring(errR))
+    elseif suspend then
+      res = "no-Suspend()"
+    end
+    if type(ctrlS.IsSuspended) == "function" then
+      local okQ, q = pcall(ctrlS.IsSuspended, root.Parent)
+      if okQ then res = res .. " is=" .. tostring(q) end
+    end
+  elseif suspend then
+    res = "no-ctrl"
+  end
+  local n = 0
+  pcall(function()
+    local char = root.Parent
+    local cm = char and char:FindFirstChild("ControllerManager")
+    if cm then
+      for _, d in ipairs(cm:GetChildren()) do
+        if pcall(function() d.Enabled = (not suspend) end) then n += 1 end
+        pcall(function() d.Active = (not suspend) end)
+      end
+      pcall(function() cm.Enabled = (not suspend) end)
+    end
+  end)
+  S.cmOff = suspend and n or 0
+  if not suspend and S.hum then pcall(function() S.hum.PlatformStand = false end) end
+  return res
+end
+
 -- ===== core: direct CFrame drive =====
 local function writeRoot(withCf, withVel)
   local root = S.root
@@ -322,7 +381,7 @@ S.advanceNet = function(now)
   local delta = S.pos - S.netPos
   local dist = delta.Magnitude
   if dist < 0.001 then return end
-  local lim = (S.netMax or 34) * dt
+  local lim = (S.netMax or 60) * dt
   if lim < 0.02 then lim = 0.02 end
   if dist <= lim then
     S.netPos = S.pos
@@ -363,39 +422,15 @@ local function initRig(root, hum)
   S.moverScan = 0
   scanMovers()
   S.stateAt = os.clock()
-  -- v8 GENTLE: leave the game's controller and the ControllerManager running, so the
-  -- character never freeze and the game keep streaming MovementUpdate while we fly
+  -- v11: suspend the game's controller while we fly (S.gentle=false) so its
+  -- GroundController cannot pull the root back; put it back when we stop.
   S.cmOff = 0
   if S.gentle then
-    S.susp = "kept (v8 gentle)"
+    S.susp = applySusp(root, false)
   else
-    -- v5: halt the game's own locomotion stack (CharacterControllers.Suspend + ControllerManager)
-    S.susp = "no-ctrl"
-    local ctrlS = getControllers()
-    if ctrlS then
-      if type(ctrlS.Suspend) == "function" then
-        local okS, errS = pcall(ctrlS.Suspend, root.Parent)
-        S.susp = okS and "suspended" or ("susp-err:" .. tostring(errS))
-      else
-        S.susp = "no-Suspend()"
-      end
-      if type(ctrlS.IsSuspended) == "function" then
-        local okQ, q = pcall(ctrlS.IsSuspended, root.Parent)
-        if okQ then S.susp = S.susp .. " is=" .. tostring(q) end
-      end
-    end
-    pcall(function()
-      local char = root.Parent
-      local cm = char and char:FindFirstChild("ControllerManager")
-      if cm then
-        for _, d in ipairs(cm:GetChildren()) do
-          if pcall(function() d.Enabled = false end) then S.cmOff += 1 end
-          pcall(function() d.Active = false end)
-        end
-        if pcall(function() cm.Enabled = false end) then S.cmOff += 1 end
-      end
-    end)
+    S.susp = applySusp(root, true)
   end
+  S.suspAt = os.clock()
 end
 
 local function pushUi(now)
@@ -408,14 +443,16 @@ local function pushUi(now)
       else
         S.status.Text = string.format("FLY: ON [%s]  y=%.0f  v=%.0f", S.effective, S.pos and S.pos.Y or 0, (S.vel or ZERO).Magnitude)
       end
+      if not S.airMask then S.status.Text = S.status.Text .. "  (jump once, FLY off)" end
     else
       S.status.Text = "FLY: OFF  [F]"
     end
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v10 %s w %d rev %d sync %d net %.0f corr %d",
-        S.effective, S.writes, S.netReverts, S.netResync, S.netMax or 0, S.srvCorr)
+      S.diag.Text = string.format("v11 %s w %d rev %d sync %d net %.0f corr %d pat %d self %d %s",
+        S.effective, S.writes, S.netReverts, S.netResync, S.netMax or 0, S.srvCorr, S.bufPatched, S.selfSent or 0,
+        S.airMask and "air:y" or "air:no")
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -508,6 +545,10 @@ local function step(dt)
 
   -- ---------- the game's own controller ----------
   if mode == "CTRL3D" then
+    if now - (S.resumeAt or 0) > 1 then
+      S.resumeAt = now
+      S.susp = applySusp(root, false)
+    end
     if root.Anchored then pcall(function() root.Anchored = false end) end
     if hum.PlatformStand then pcall(function() hum.PlatformStand = false end) end
     local wantVel = steer(root.Position, root, hum, now)
@@ -544,7 +585,6 @@ local function step(dt)
       S.netReverts += 1
       S.netPos = root.Position
       S.netLast = now
-      if (S.netMax or 34) > 6 then S.netMax = math.max(6, (S.netMax or 34) * 0.72) end
     end
   end
   if S.srvPos and S.netPos and (now - (S.srvAt or 0)) < 0.4 then
@@ -553,7 +593,7 @@ local function step(dt)
       S.netResync += 1
       S.netPos = S.srvPos
       S.netLast = now
-      if (S.netMax or 34) > 6 then S.netMax = math.max(6, (S.netMax or 34) * 0.75) end
+      if (S.netMax or 60) > 8 then S.netMax = math.max(8, (S.netMax or 60) * 0.85) end
     end
   end
 
@@ -610,6 +650,18 @@ local function step(dt)
       pcall(ctrlM.SetMoveCommand, root.Parent, targetVel.Magnitude > 0.3 and targetVel.Unit or ZERO)
     end
   end
+  -- v11: the game can re-attach its controller; keep it suspended while we fly
+  if (not S.gentle) and now - (S.suspAt or 0) > 0.5 then
+    S.suspAt = now
+    local ctrlS = getControllers()
+    local still = false
+    if ctrlS and type(ctrlS.IsSuspended) == "function" then
+      local okQ, q = pcall(ctrlS.IsSuspended, root.Parent)
+      if okQ and q == true then still = true end
+    end
+    if not still then S.susp = applySusp(root, true) end
+  end
+  if S.selfSendTick then S.selfSendTick(now) end
   local okO, o = pcall(function() return root:GetNetworkOwner() end)
   if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" end
   S.root = root
@@ -1121,6 +1173,13 @@ local function patchBuf(b, pos)
     wr16(tb, FIXED.xo, xi)
     wr16(tb, FIXED.yo, yi)
     wr16(tb, FIXED.zo, zi)
+    -- v11: write the learned AIRBORNE state bytes so the server take our y
+    local am, ab = S.airMask, S.airBytes
+    if am and ab and #tb >= 16 then
+      for i = 1, 6 do
+        if am[i] then tb[8 + i] = ab[i] end
+      end
+    end
   end)
   if not ok then return nil end
   if rd16(tb, FIXED.xo, true) ~= xi or rd16(tb, FIXED.yo, false) ~= yi or rd16(tb, FIXED.zo, true) ~= zi then
@@ -1133,6 +1192,57 @@ local function patchBuf(b, pos)
   end)
   if okN and nb then return nb end
   return nil
+end
+
+-- v11: build a MovementUpdate packet from the last template the game sent, with our
+-- position (and the learned airborne state) written in, and fire it ourselves. Used
+-- only when the game's own loop stop sending while its controller is suspended.
+local function buildSelfBuf(p)
+  local tb = S.lastBuf
+  if not tb or #tb < 8 or not p then return nil end
+  local out = nil
+  local ok = pcall(function()
+    local nb = buffer.create(#tb)
+    for i = 1, #tb do buffer.writeu8(nb, i - 1, tb[i]) end
+    local xi = math.floor(p.X * FIXED.s + 0.5)
+    local yi = math.floor(p.Y * FIXED.s + 0.5)
+    local zi = math.floor(p.Z * FIXED.s + 0.5)
+    if xi > 32767 then xi = 32767 elseif xi < -32768 then xi = -32768 end
+    if yi < 0 then yi = 0 elseif yi > 65535 then yi = 65535 end
+    if zi > 32767 then zi = 32767 elseif zi < -32768 then zi = -32768 end
+    buffer.writeu16(nb, FIXED.xo, xi % 65536)
+    buffer.writeu16(nb, FIXED.yo, yi)
+    buffer.writeu16(nb, FIXED.zo, zi % 65536)
+    S.selfSeq = ((S.selfSeq or 0) + 1) % 65536
+    buffer.writeu16(nb, 0, S.selfSeq)
+    if #tb >= 16 then buffer.writeu16(nb, 14, S.selfSeq) end
+    local am, ab = S.airMask, S.airBytes
+    if am and ab and #tb >= 16 then
+      for i = 1, 6 do
+        if am[i] then buffer.writeu8(nb, 7 + i, ab[i]) end
+      end
+    end
+    out = nb
+  end)
+  if ok then return out end
+  return nil
+end
+
+S.selfSendTick = function(now)
+  if not S.on or S.effective == "CTRL3D" then return end
+  if now - (S.lastPktAt or 0) < 0.25 then return end
+  if now - (S.selfAt or 0) < 0.03 then return end
+  local remote, root = S.selfRemote, S.root
+  if not remote or not root or not root.Parent then return end
+  local p = S.netPos or S.pos
+  if not p then return end
+  local nb = buildSelfBuf(p)
+  if not nb then return end
+  S.selfAt = now
+  S.inSelf = true
+  local ok, err = pcall(function() remote:FireServer(nb, root.Parent, nil) end)
+  S.inSelf = false
+  if ok then S.selfSent = (S.selfSent or 0) + 1 else S.selfErr = tostring(err) end
 end
 
 local function capturePacket(nm, ...)
@@ -1163,6 +1273,37 @@ local function capturePacket(nm, ...)
     if typ(b) == "buffer" then
       S.bufSeen += 1
       S.bufLen = bufLen(b)
+      -- v11: keep the game's own packet (bytes + time) so we can keep firing
+      -- MovementUpdate ourselves if its loop stop while the controller is suspended
+      if not S.inSelf then
+        S.lastPktAt = os.clock()
+        local ctb = bytesOfBuf(b)
+        if ctb and #ctb >= 8 and #ctb <= 64 then
+          local cp = {}
+          for i = 1, #ctb do cp[i] = ctb[i] end
+          S.lastBuf = cp
+          -- v11: learn the AIRBORNE state bytes (bytes 8-13) while FLY is off
+          if (not S.on) and #ctb >= 16 and S.hum then
+            local okF, fm = pcall(function() return S.hum.FloorMaterial end)
+            if okF then
+              local st = { ctb[9], ctb[10], ctb[11], ctb[12], ctb[13], ctb[14] }
+              if fm == Enum.Material.Air then
+                if S.gState then
+                  local mask, any = {}, false
+                  for i = 1, 6 do
+                    if st[i] ~= S.gState[i] then mask[i] = true; any = true end
+                  end
+                  S.airHits = (S.airHits or 0) + 1
+                  if any then S.airMask, S.airBytes = mask, st end
+                end
+              else
+                S.gState = st
+                S.gHits = (S.gHits or 0) + 1
+              end
+            end
+          end
+        end
+      end
       -- v8 REC: store this buffer together with the real character position
       if S.rec.on and #S.rec.rows < 400 then
         local tb = bytesOfBuf(b)
@@ -1354,6 +1495,7 @@ local function installSniff()
       if okM and method == "FireServer" then
         local okN, nm = pcall(function() return selfObj and selfObj.Name end)
         if okN and sniffName(nm) then
+          if nm == "MovementUpdate" and not S.selfRemote then S.selfRemote = selfObj end
           S.inHook = true
           local okC, replaced = pcall(capturePacket, nm, ...)
           S.inHook = false
@@ -1413,7 +1555,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v10 SCAN ===")
+  add("=== ILLEGAL FLY v11 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -1504,10 +1646,17 @@ local function doScan()
     table.sort(by)
     add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", ") .. " err=" .. tostring(S.sniffErr or "none") .. " inboundRemotes=" .. tostring(S.inboundHooked))
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
+  add("v11 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
+  local maskTxt = "none"
+  if S.airMask then
+    maskTxt = ""
+    for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
+  end
+  add("v11 STATE: gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v10: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " reverts=" .. tostring(S.netReverts) .. " resync=" .. tostring(S.netResync) .. " sent=" .. tostring(S.netSent))
+    add("STREAM v11: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " reverts=" .. tostring(S.netReverts) .. " resync=" .. tostring(S.netResync) .. " sent=" .. tostring(S.netSent))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -1594,6 +1743,8 @@ local function cycleMode()
   S.autoSwitched = false
   S.fightsAtMark = S.fights
   S.markAt = os.clock()
+  S.suspAt = 0
+  S.resumeAt = 0
   saveCfg()
   if refreshUi then refreshUi() end
 end
@@ -1663,7 +1814,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v10"
+  title.Text = "ILLEGAL FLY  v11"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -1798,22 +1949,33 @@ local function buildUi()
   local unload = mkBtn(f, "UNLOAD [H]", 124, 276, 104, 30, 12)
   unload.MouseButton1Click:Connect(function() pcall(stopAll) end)
 
-  local sendBtn = mkBtn(f, "SEND MOVE: ON", 8, 312, 220, 30, 12)
+  local sendBtn = mkBtn(f, "SEND MOVE: ON", 8, 312, 108, 30, 12)
   sendBtn.MouseButton1Click:Connect(function()
     S.send = not S.send
     if refreshUi then refreshUi() end
   end)
   S.sendBtn = sendBtn
 
+  local suspBtn = mkBtn(f, "SUSP: ON", 124, 312, 104, 30, 11)
+  suspBtn.MouseButton1Click:Connect(function()
+    S.gentle = not S.gentle
+    if S.on then
+      local r2, h2 = getRig()
+      if r2 then initRig(r2, h2) end
+    end
+    if refreshUi then refreshUi() end
+  end)
+  S.suspBtn = suspBtn
+
   local netMinus = mkBtn(f, "NET -", 8, 384, 66, 30, 12)
   netMinus.MouseButton1Click:Connect(function()
-    S.netMax = math.max(4, (S.netMax or 34) - 6)
+    S.netMax = math.max(4, (S.netMax or 60) - 6)
     S.netLast = os.clock()
     if refreshUi then refreshUi() end
   end)
   local netPlus = mkBtn(f, "NET +", 80, 384, 66, 30, 12)
   netPlus.MouseButton1Click:Connect(function()
-    S.netMax = math.min(140, (S.netMax or 34) + 6)
+    S.netMax = math.min(140, (S.netMax or 60) + 6)
     S.netLast = os.clock()
     if refreshUi then refreshUi() end
   end)
@@ -1822,7 +1984,7 @@ local function buildUi()
   netLabel.TextColor3 = COL_DIM
   netLabel.Font = Enum.Font.GothamBold
   netLabel.TextSize = 11
-  netLabel.Text = "stream 34/s"
+  netLabel.Text = "stream 60/s"
   netLabel.Position = UDim2.new(0, 152, 0, 384)
   netLabel.Size = UDim2.new(0, 78, 0, 30)
   netLabel.Parent = f
@@ -1874,11 +2036,15 @@ local function buildUi()
       S.sendBtn.Text = S.send and "SEND MOVE: ON" or "SEND MOVE: OFF"
       S.sendBtn.BackgroundColor3 = S.send and COL_ON or COL_OFF
     end
+    if S.suspBtn then
+      S.suspBtn.Text = S.gentle and "SUSP: OFF" or "SUSP: ON"
+      S.suspBtn.BackgroundColor3 = S.gentle and COL_OFF or COL_ON
+    end
     if S.modeBtn then
       S.modeBtn.Text = "MODE: " .. S.mode .. (S.autoSwitched and " (->CTRL)" or "")
       S.modeBtn.BackgroundColor3 = (S.mode == "CTRL3D" or S.autoSwitched) and COL_WARN or COL_OFF
     end
-    if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 34) + 0.5)) end
+    if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 60) + 0.5)) end
     if S.spdLabel then S.spdLabel.Text = string.format("SPD %d", math.floor(S.speed + 0.5)) end
     if S.smLabel then S.smLabel.Text = string.format("SM %d", math.floor(S.smooth + 0.5)) end
   end
@@ -1942,7 +2108,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v10 loaded: press F (or tap FLY) to fly"
+return "Illegal Fly v11 loaded: jump once with FLY off (learns the air state), then press F (or tap FLY) to fly"
 
 
 
