@@ -271,6 +271,7 @@ end
 -- Simple field movement. Only target the opposing goal when team identity is known.
 local controllers, moveChar = nil, nil
 local lastMove = 0
+local hadPossession = false
 local lastContestJump = 0
 local recovering = {}
 local jukeUntil, jukeDirection = 0, nil
@@ -596,7 +597,7 @@ local function playTick()
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if not root or not humanoid or humanoid.Health <= 0 then stopMoving(); return end
+	if not root or not humanoid or humanoid.Health <= 0 then hadPossession = false; stopMoving(); return end
 	if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A)
 		or UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.D) then
 		stopMoving()
@@ -608,6 +609,11 @@ local function playTick()
 	if not known then stopMoving(); playButton.Text = "Auto: waiting for ball"; return end
 	local holder = owner and Players:GetPlayerByUserId(owner)
 	local carrying = owner == player.UserId
+	if carrying and not hadPossession then
+		if not dodge or not controls then getDodgeModules() end
+		if dodge and controls then fireDodge() end
+	end
+	hadPossession = carrying
 	local enemyHas = holder and isOpponent(holder)
 	local teammateHas = false
 	if holder and holder ~= player and teams and type(teams.GetActorTeamName) == "function" then
@@ -833,6 +839,7 @@ end
 playButton.Activated:Connect(function()
 	if playing then
 		playing = false
+		hadPossession = false
 		shotToken += 1
 		finishShotVisual()
 		releaseMouse()
