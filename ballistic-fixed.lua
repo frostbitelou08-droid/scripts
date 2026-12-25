@@ -335,7 +335,22 @@ local function edit(c, phase)
 	local g = enemyGoal()
 	if not g then return nil end
 	local p = pointOn(g, spotSide(g))
-	aimat(c, p)
+	local previewPhase = phase == "Start" or phase == "Update" or phase == "Charge" or phase == "ChargeStart" or phase == "KickStart"
+	if previewPhase and S.chaos then
+		-- Aim intermediate updates along the moving camera; final commands use the goal.
+		local cam = WS.CurrentCamera
+		if cam then
+			local direction = cam.CFrame.LookVector
+			local origin = typeof(c.AimDirection) == "table" and c.AimDirection.Origin
+			if typeof(origin) ~= "Vector3" then
+				local root = getRoot(LP.Character)
+				origin = root and root.Position
+			end
+			if origin then aimat(c, origin + direction * 300) end
+		end
+	else
+		aimat(c, p)
+	end
 	S.aims += 1
 	if (phase == "Start" or phase == "Update") and os.clock() - S.chargeAt > 0.1 then
 		S.shots += 1
