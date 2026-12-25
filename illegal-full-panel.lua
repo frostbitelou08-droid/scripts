@@ -11,7 +11,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 234)
+panel.Size = UDim2.fromOffset(220, 286)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -33,7 +33,13 @@ end
 local staminaButton = makeButton("Stamina: OFF", 8)
 local dodgeButton = makeButton("Auto Dodge: OFF", 60)
 local playButton = makeButton("Auto Play: OFF", 112)
-local stopButton = makeButton("UNEXECUTE [H]", 164)
+local goalButton = makeButton("Goal: AUTO", 164)
+local stopButton = makeButton("UNEXECUTE [H]", 216)
+local invertGoal = false
+goalButton.Activated:Connect(function()
+	invertGoal = not invertGoal
+	goalButton.Text = invertGoal and "Goal: SWAPPED" or "Goal: AUTO"
+end)
 local keyConnection
 local alive, enabled, sprint = true, false, nil
 local sourceName = "FrostPanel_Stamina"
@@ -314,7 +320,9 @@ local function opposingGoal(character)
 	if not mine then return nil end
 	local map = workspace:FindFirstChild("Map")
 	local data = map and map:FindFirstChild("Data")
-	local side = data and data:FindFirstChild(mine == "Team1" and "Team2" or "Team1")
+	local targetSide = mine == "Team1" and "Team2" or "Team1"
+	if invertGoal then targetSide = targetSide == "Team1" and "Team2" or "Team1" end
+	local side = data and data:FindFirstChild(targetSide)
 	local goal = side and side:FindFirstChild("Goal")
 	if not goal then return nil end
 	if goal:IsA("BasePart") then return goal.Position end
@@ -329,6 +337,7 @@ end
 local renderer, shootClient, tackleInput
 local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
+local shotStarted, shotSnapUntil = 0, 0
 local shotHeld, shotMethod = false, nil
 local function releaseMouse()
 	if not shotHeld then return end
@@ -419,6 +428,7 @@ local function tryShot(goal)
 	shotToken += 1
 	local token = shotToken
 	chargingShot = true
+	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
 	task.delay(0.65, function()
@@ -432,6 +442,7 @@ local function tryShot(goal)
 				currentCam.CFrame = CFrame.lookAt(eye, currentGoal)
 			end
 		end
+		shotSnapUntil = os.clock() + 0.25
 		releaseMouse()
 		nextShot = os.clock() + 1.5
 		finishShotVisual()
@@ -439,16 +450,24 @@ local function tryShot(goal)
 	return true
 end
 
-cameraConnection = RunService.RenderStepped:Connect(function()
-	if not alive or not playing or not chargingShot then return end
+local cameraBindName = "IllegalPanelShotCamera"
+RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 1, function()
+	if not alive or not playing then return end
 	local cam, char = workspace.CurrentCamera, player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not cam or not root then return end
-	local t = os.clock()
-	local eye = root.Position + Vector3.new(math.cos(t * 21) * 8, 4 + math.sin(t * 17) * 4, math.sin(t * 21) * 8)
-	local dir = Vector3.new(math.noise(t * 25, 1), math.noise(t * 27, 2), math.noise(t * 23, 3))
-	if dir.Magnitude > 0.01 then
-		cam.CFrame = CFrame.lookAt(eye, eye + dir.Unit * 30) * CFrame.Angles(0, 0, t * 25)
+	local now = os.clock()
+	if (chargingShot and now - shotStarted >= 0.40) or now < shotSnapUntil then
+		local target = opposingGoal(char)
+		if target then
+			local eye = cam.CFrame.Position
+			if (target - eye).Magnitude > 0.1 then cam.CFrame = CFrame.lookAt(eye, target) end
+		end
+	elseif chargingShot then
+		local t = now
+		local eye = root.Position + Vector3.new(math.cos(t * 21) * 8, 4 + math.sin(t * 17) * 4, math.sin(t * 21) * 8)
+		local dir = Vector3.new(math.noise(t * 25, 1), math.noise(t * 27, 2), math.noise(t * 23, 3))
+		if dir.Magnitude > 0.01 then cam.CFrame = CFrame.lookAt(eye, eye + dir.Unit * 30) * CFrame.Angles(0, 0, t * 25) end
 	end
 end)
 
@@ -606,6 +625,7 @@ local function stop()
 	shotToken += 1
 	finishShotVisual()
 	stopMoving()
+	RunService:UnbindFromRenderStep(cameraBindName)
 	if cameraConnection then cameraConnection:Disconnect() end
 	if renderMoveConnection then renderMoveConnection:Disconnect() end
 	if simulationMoveConnection then simulationMoveConnection:Disconnect() end
