@@ -197,7 +197,7 @@ local function dodgeTick()
 				local charge = attack.chargeDuration or (attack.chargeStarted and now - attack.chargeStarted)
 				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
 				-- If the start event was missed, allow a nearby released kick.
-				local charged = charge and charge >= 0.35 or (charge == nil and attack.releasedAt ~= nil)
+				local charged = charge and charge >= 0.25 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
 			elseif attack.kind == "slide" and distance <= 12 and facing >= 0.4 then
 				local age = math.max(0, now - attack.started)
