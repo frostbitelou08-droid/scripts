@@ -207,26 +207,8 @@ local function dodgeTick()
 				-- If the start event was missed, allow a nearby released kick.
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
-			elseif attack.kind == "slide" and distance <= 12 and facing >= 0.4 then
-				local age = math.max(0, now - attack.started)
-				local constants = slide.Constants
-				if type(constants) == "table" and type(slide.GetTravel) == "function" then
-					local start = constants.HitboxDelaySeconds
-					local span = constants.HitboxSeconds
-					if type(start) == "number" and type(span) == "number" and age <= start + span + 0.06 then
-						local future = math.max(age, start)
-						if future - age <= 0.30 then
-							local ok1, currentTravel = pcall(slide.GetTravel, age)
-							local ok2, futureTravel = pcall(slide.GetTravel, future)
-							if ok1 and ok2 and type(currentTravel) == "number" and type(futureTravel) == "number" then
-								local advance = math.max(0, futureTravel - currentTravel)
-								local predictedOther = flat(otherRoot.Position) + direction * advance
-								local predictedMine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (future - age)
-								danger = (predictedMine - predictedOther).Magnitude <= 4.5
-							end
-						end
-					end
-				end
+			elseif attack.kind == "slide" then
+				danger = distance <= 6
 			end
 			if danger and not attack.fired then
 				local ok, available = pcall(controls.IsAvailable, "Dribble")
@@ -852,7 +834,7 @@ local function playTick()
 			if p.Character and p.Character ~= character then table.insert(ignored, p.Character) end
 		end
 		wallParams.FilterDescendantsInstances = ignored
-		for _, turn in ipairs({0, 1.0, -1.0}) do
+		for _, turn in ipairs({0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4, math.pi}) do
 			local direction = CFrame.Angles(0, turn, 0):VectorToWorldSpace(desired)
 			local hit = workspace:Raycast(root.Position, direction * 6, wallParams)
 			if hit and hit.Instance:IsA("BasePart") and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
@@ -861,16 +843,7 @@ local function playTick()
 			end
 		end
 	end
-	if wallNearby and nearest < 12 then
-		local back = -desired
-		local hit = workspace:Raycast(root.Position, back * 5, wallParams)
-		if not hit or not hit.Instance:IsA("BasePart") or not hit.Instance.CanCollide or math.abs(hit.Normal.Y) >= 0.5 then
-			local ok = pcall(controllers.SetMoveCommand, character, back)
-			if ok then moveChar, ownedMove = character, back; autoSprint(true) end
-			playButton.Text = "Auto: RETREAT"
-			return
-		end
-	end
+
 	local weave = 0
 	if carrying and not passive and delta.Magnitude > 18 then
 		weave = math.sin(now * 3.2) >= 0 and 0.22 or -0.22
@@ -879,6 +852,12 @@ local function playTick()
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * (passive and 1.5 or 5)
+		if wallNearby then
+			local wallHit = workspace:Raycast(root.Position, candidate * 8, wallParams)
+			if wallHit and wallHit.Instance:IsA("BasePart") and wallHit.Instance.CanCollide and math.abs(wallHit.Normal.Y) < 0.5 then
+				score -= 35 * (1 - math.clamp(wallHit.Distance / 8, 0, 1))
+			end
+		end
 		if carrying then
 			score += feint * angle * 4
 			if weave ~= 0 then score -= math.abs(angle - weave) * 1.1 end
