@@ -253,6 +253,7 @@ end
 -- Simple field movement. Only target the opposing goal when team identity is known.
 local playing, controllers, moveChar = false, nil, nil
 local lastMove = 0
+local renderMoveConnection, simulationMoveConnection
 
 local ownedMove
 local function stopMoving()
@@ -548,9 +549,29 @@ dodgeButton.Activated:Connect(function()
 		dodgeButton.Text = "Auto Dodge: unavailable"
 	end
 end)
+local function reapplyMove()
+	if not alive or not playing or chargingShot or not moveChar or not moveChar.Parent or not ownedMove then return end
+	if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A)
+		or UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.D) then return end
+	if dodge and type(dodge.IsDribbling) == "function" then
+		local ok, active = pcall(dodge.IsDribbling)
+		if ok and active then return end
+	end
+	pcall(controllers.SetMoveCommand, moveChar, ownedMove)
+end
+renderMoveConnection = RunService.RenderStepped:Connect(reapplyMove)
+if RunService.PreSimulation then
+	simulationMoveConnection = RunService.PreSimulation:Connect(reapplyMove)
+end
 attackConnection = RunService.Heartbeat:Connect(function()
 	if alive and dodgeEnabled then pcall(dodgeTick) end
-	if alive and playing then pcall(playTick) end
+	if alive and playing then
+		local ok, err = pcall(playTick)
+		if not ok then
+			stopMoving()
+			playButton.Text = "Auto error: " .. tostring(err):sub(1, 65)
+		end
+	end
 end)
 
 local function stop()
@@ -563,6 +584,8 @@ local function stop()
 	finishShotVisual()
 	stopMoving()
 	if cameraConnection then cameraConnection:Disconnect() end
+	if renderMoveConnection then renderMoveConnection:Disconnect() end
+	if simulationMoveConnection then simulationMoveConnection:Disconnect() end
 	if attackConnection then attackConnection:Disconnect() end
 	for _, connection in ipairs(attackEvents) do connection:Disconnect() end
 	table.clear(attacks)
