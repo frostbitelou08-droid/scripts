@@ -1,5 +1,12 @@
 --[[
-    Illegal Soccer - Fly v5   (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v6   (Roblox / Delta executor, MuMu Player)
+
+    v6 (after the v5 SCAN): MovementUpdate is the remote the game fires ~30x/s
+    to the server. v5 counted those 710 calls but stored no payload; v6 stores
+    the payload args, shows every Vec3 argument (with its distance to the root)
+    in SCAN, learns which argument is the position, and when SEND MOVE is ON
+    while flying, forwards each MovementUpdate with our flight position and
+    velocity written into it - that is the message the server actually accepts.
 
     v5 (after the v4 SCAN dump): the character is driven by the new
     ControllerManager + GroundController/AirController stack and the game's
@@ -69,7 +76,9 @@ local MODES = { "AUTO", "CFRAME", "SMALL", "VEL", "CTRL3D" }
 -- compact one-line description of a value (for the Movement remote sniffer)
 local function descVal(v, depth)
   depth = depth or 0
-  local t = typ(v)
+  -- NOTE: this runs before typ() is declared below, so it must not call typ()
+  local okT, t = pcall(typeof, v)
+  if not okT then t = type(v) end
   if t == "Vector3" or t == "Vector2" or t == "CFrame" or t == "Color3" or t == "UDim2" then return tostring(v) end
   if t == "table" and depth < 2 then
     local parts, n = {}, 0
@@ -93,6 +102,8 @@ local S = {
   on = false,
   susp = nil, suspTried = nil, cmOff = 0,
   sniff = {}, sniffBy = {}, sniffCount = 0, sniffErr = nil, sniffHooked = false,
+  samples = {}, inbound = {}, inboundHooked = 0, inHook = false, slotPos = nil, slotVel = nil,
+  sentMove = 0, send = true, sendBtn = nil, lastNm = nil, lastN = 0, lastPos = nil, lastVel = nil,
   speed = 70,
   smooth = 12,
   look = false,
@@ -319,8 +330,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v5 %s w %d fight %d susp %s cm %d sniff %d owner %s",
-        S.effective, S.writes, S.fights, S.susp and string.sub(S.susp, 1, 4) or "-", S.cmOff, S.sniffCount, S.owner)
+      S.diag.Text = string.format("v6 %s w %d fight %d sniff %d send %d slot %s",
+        S.effective, S.writes, S.fights, S.sniffCount, S.sentMove, S.slotPos and "ok" or "-")
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -405,7 +416,7 @@ local function step(dt)
   end
 
   local mode = S.mode
-  if mode == "AUTO" then mode = S.autoSwitched and "CTRL3D" or "CFRAME" end
+  if mode == "AUTO" then mode = (S.autoSwitched and not S.send) and "CTRL3D" or "CFRAME" end
   S.effective = mode
 
   -- ---------- the game's own controller ----------
@@ -442,7 +453,7 @@ local function step(dt)
   end
 
   -- AUTO: if the game keeps overwriting the local write, hand over to its controller
-  if S.mode == "AUTO" and not S.autoSwitched then
+  if S.mode == "AUTO" and not S.autoSwitched and not S.send then
     if now - S.markAt > 1.2 then
       if S.fights - S.fightsAtMark >= 6 then
         S.autoSwitched = true
@@ -530,71 +541,265 @@ local function onStepped(t, dt)
   end
 end
 
--- ===== movement remote sniffer (v5) =====
--- records the payloads the client sends through the Movement* remotes
-(function() end)()
+-- ===== movement remote sniffer (v6) =====
+-- v5 counted the Movement* FireServer calls but never stored their payload.
+-- v6 stores the raw payload, shows it in SCAN, and (SEND MOVE on + fly on)
+-- forwards every MovementUpdate with our flight position / velocity in it.
 local MOVEMENT_REMOTES = { MovementUpdate = true, MovementSnapshot = true, MovementCorrection = true, MovementRehandshake = true }
 local function sniffName(nm)
   if type(nm) ~= "string" then return false end
   if MOVEMENT_REMOTES[nm] then return true end
   return #nm > 8 and string.find(nm, "Movement", 1, true) ~= nil
 end
-local function recordFire(nm, ...)
+
+local function descSafe(v)
+  local ok, s = pcall(descVal, v, 0)
+  if ok then return tostring(s) end
+  return "<" .. type(v) .. "?" .. tostring(s) .. ">"
+end
+
+local function segText(segs)
+  if type(segs) ~= "table" then return "nil" end
+  local parts = {}
+  for i = 1, #segs do parts[i] = tostring(segs[i]) end
+  return table.concat(parts, "/")
+end
+
+local function orderedKeys(tbl)
+  local nums, strs = {}, {}
+  for k in pairs(tbl) do
+    if type(k) == "number" then nums[#nums + 1] = k
+    elseif type(k) == "string" then strs[#strs + 1] = k end
+  end
+  if #nums > 1 then pcall(table.sort, nums) end
+  if #strs > 1 then pcall(table.sort, strs) end
+  local out = {}
+  for _, k in ipairs(nums) do out[#out + 1] = k end
+  for _, k in ipairs(strs) do out[#out + 1] = k end
+  return out
+end
+
+local function collectVecs(val, segs, out, depth)
+  local t = typ(val)
+  if t == "Vector3" then
+    out[#out + 1] = { segs = segs, val = val }
+  elseif t == "CFrame" then
+    out[#out + 1] = { segs = segs, val = val.Position, cf = true }
+  elseif t == "table" and depth < 3 then
+    for _, k in ipairs(orderedKeys(val)) do
+      local ns = {}
+      for i = 1, #segs do ns[i] = segs[i] end
+      ns[#ns + 1] = k
+      collectVecs(val[k], ns, out, depth + 1)
+    end
+  end
+  return out
+end
+
+local function segEq(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  if #a ~= #b then return false end
+  for i = 1, #a do if a[i] ~= b[i] then return false end end
+  return true
+end
+
+local function setPath(val, segs, idx, newVal)
+  if idx > #segs then
+    local t = typ(val)
+    if t == "Vector3" then return newVal end
+    if t == "CFrame" then
+      local ok, cf = pcall(function() return CFrame.new(newVal) * (val - val.Position) end)
+      if ok then return cf end
+    end
+    return val
+  end
+  if typ(val) ~= "table" then return val end
+  local k = segs[idx]
+  local child = val[k]
+  local nv = setPath(child, segs, idx + 1, newVal)
+  if nv == child then return val end
+  local copy = {}
+  for kk, vv in pairs(val) do copy[kk] = vv end
+  copy[k] = nv
+  return copy
+end
+
+local function capturePacket(nm, ...)
+  local packed = table.pack(...)
   S.sniffCount += 1
   S.sniffBy[nm] = (S.sniffBy[nm] or 0) + 1
-  if #S.sniff < 12 then
-    local args = table.pack(...)
-    local parts = {}
-    for i = 1, args.n do parts[i] = descVal(args[i], 0) end
-    S.sniff[#S.sniff + 1] = nm .. " (" .. args.n .. " args): " .. table.concat(parts, " | ")
+  local root = S.root
+  if not root then
+    local okR, rr = pcall(getRig)
+    if okR then root = rr end
   end
+  local capPos, capVel = nil, nil
+  if root and root.Parent then
+    local okP, p = pcall(function() return root.Position end)
+    if okP then capPos = p end
+    local okV, v = pcall(function() return root.AssemblyLinearVelocity end)
+    if okV then capVel = v end
+  end
+  S.lastNm = nm
+  S.lastN = packed.n
+  S.lastPos = capPos
+  S.lastVel = capVel
+  if #S.samples < 4 then
+    local sm = { nm = nm, n = packed.n, at = os.clock(), pos = capPos, vel = capVel, args = packed }
+    local okC, vecs = pcall(collectVecs, packed, {}, {}, 0)
+    sm.vecs = (okC and type(vecs) == "table") and vecs or {}
+    S.samples[#S.samples + 1] = sm
+  end
+  -- learn which vector slot is the position / velocity from a normal (not flying) packet
+  if (not S.slotPos) and (not S.on) and capPos then
+    local okC, vecs = pcall(collectVecs, packed, {}, {}, 0)
+    if okC and type(vecs) == "table" then
+      local best, bestD = nil, 8
+      local bestV, bestDV = nil, 2
+      for _, vv in ipairs(vecs) do
+        local d = (vv.val - capPos).Magnitude
+        if d < bestD then bestD = d; best = vv end
+        if capVel then
+          local dv = (vv.val - capVel).Magnitude
+          if capVel.Magnitude > 0.5 and dv < bestDV then bestDV = dv; bestV = vv end
+        end
+      end
+      if best then S.slotPos = best.segs end
+      if bestV and (not best or not segEq(bestV.segs, best.segs)) then
+        S.slotVel = bestV.segs
+      elseif best then
+        -- no velocity match (it was ~0 while standing): take the other near-zero vector
+        local alt, altM = nil, 2
+        for _, vv in ipairs(vecs) do
+          if not segEq(vv.segs, best.segs) then
+            local m = vv.val.Magnitude
+            if m < altM then altM = m; alt = vv end
+          end
+        end
+        if alt then S.slotVel = alt.segs end
+      end
+    end
+  end
+  -- forward the packet with our flight position while flying + SEND on
+  if S.send and S.on and S.pos and nm == "MovementUpdate" then
+    local okC, vecs = pcall(collectVecs, packed, {}, {}, 0)
+    if okC and type(vecs) == "table" and S.slotPos then
+      local hasPos, hasVel = false, false
+      for _, vv in ipairs(vecs) do
+        if segEq(vv.segs, S.slotPos) then hasPos = true end
+        if S.slotVel and segEq(vv.segs, S.slotVel) then hasVel = true end
+      end
+      if hasPos then
+        local args = {}
+        for i = 1, packed.n do args[i] = packed[i] end
+        local function applySlot(slot, value)
+          if type(slot) ~= "table" or #slot < 1 then return end
+          local idx = slot[1]
+          if type(idx) ~= "number" then return end
+          if #slot == 1 then
+            local tt = typ(args[idx])
+            if tt == "Vector3" then
+              args[idx] = value
+            elseif tt == "CFrame" then
+              local ok2, cf = pcall(function() return CFrame.new(value) * (args[idx] - args[idx].Position) end)
+              if ok2 then args[idx] = cf end
+            end
+          else
+            local segs = {}
+            for i = 2, #slot do segs[#segs + 1] = slot[i] end
+            args[idx] = setPath(args[idx], segs, 1, value)
+          end
+        end
+        applySlot(S.slotPos, S.pos)
+        if hasVel and S.slotVel then applySlot(S.slotVel, S.vel or ZERO) end
+        S.sentMove += 1
+        local out = { n = packed.n }
+        for i = 1, packed.n do out[i] = args[i] end
+        return out
+      end
+    end
+  end
+  return nil
 end
+
+local function recordInbound(nm, packed)
+  local parts = {}
+  local n = packed.n
+  if n > 10 then n = 10 end
+  for i = 1, n do parts[i] = descSafe(packed[i]) end
+  S.inbound[#S.inbound + 1] = tostring(nm) .. " <- (" .. tostring(packed.n) .. "): " .. table.concat(parts, " | ")
+end
+
 local function installSniff()
   if S.sniffHooked then return end
   S.sniffHooked = true
   local wrap = (type(newcclosure) == "function" and newcclosure) or function(f) return f end
+  local old = nil
+  local hookFn = function(selfObj, ...)
+    if not S.inHook then
+      local okM, method = pcall(function() return getnamecallmethod() end)
+      if okM and method == "FireServer" then
+        local okN, nm = pcall(function() return selfObj and selfObj.Name end)
+        if okN and sniffName(nm) then
+          S.inHook = true
+          local okC, replaced = pcall(capturePacket, nm, ...)
+          S.inHook = false
+          if not okC then
+            S.sniffErr = tostring(replaced)
+          elseif replaced then
+            return old(selfObj, table.unpack(replaced, 1, replaced.n))
+          end
+        end
+      end
+    end
+    return old(selfObj, ...)
+  end
   local okH, errH = pcall(function()
     if type(hookmetamethod) == "function" then
-      local old
-      old = hookmetamethod(game, "__namecall", wrap(function(selfObj, ...)
-        local okM, method = pcall(function() return getnamecallmethod() end)
-        if okM and method == "FireServer" then
-          local nm = selfObj and selfObj.Name
-          if sniffName(nm) then
-            local ok, err = pcall(recordFire, nm, ...)
-            if not ok and not S.sniffErr then S.sniffErr = tostring(err) end
-          end
-        end
-        return old(selfObj, ...)
-      end))
+      old = hookmetamethod(game, "__namecall", wrap(hookFn))
     elseif type(getrawmetatable) == "function" then
       local mt = getrawmetatable(game)
-      local old = mt.__namecall
+      old = mt.__namecall
       if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
-      mt.__namecall = wrap(function(selfObj, ...)
-        local okM, method = pcall(function() return getnamecallmethod() end)
-        if okM and method == "FireServer" then
-          local nm = selfObj and selfObj.Name
-          if sniffName(nm) then
-            local ok, err = pcall(recordFire, nm, ...)
-            if not ok and not S.sniffErr then S.sniffErr = tostring(err) end
-          end
-        end
-        return old(selfObj, ...)
-      end)
+      mt.__namecall = wrap(hookFn)
       if type(setreadonly) == "function" then pcall(setreadonly, mt, true) end
     else
       error("no hookmetamethod / getrawmetatable")
     end
   end)
-  if not okH then S.sniffErr = tostring(errH); S.sniffHooked = false end
+  if not okH or type(old) ~= "function" then
+    S.sniffErr = tostring(errH)
+    S.sniffHooked = false
+    return
+  end
+  -- what the server sends back on the movement remotes
+  pcall(function()
+    local seen = 0
+    local okAll, desc = pcall(function() return RS:GetDescendants() end)
+    if not okAll or type(desc) ~= "table" then return end
+    for _, d in ipairs(desc) do
+      if (d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent")) and sniffName(d.Name) then
+        seen += 1
+        local nm = d.Name
+        pcall(function()
+          d.OnClientEvent:Connect(function(...)
+            if #S.inbound >= 8 then return end
+            local packed = table.pack(...)
+            local okR, errR = pcall(recordInbound, nm, packed)
+            if not okR then S.sniffErr = "in:" .. tostring(errR) end
+          end)
+        end)
+      end
+    end
+    S.inboundHooked = seen
+  end)
 end
 
 -- ===== scan =====
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v5 SCAN ===")
+  add("=== ILLEGAL FLY v6 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -683,9 +888,28 @@ local function doScan()
     local by = {}
     for k, v in pairs(S.sniffBy) do by[#by + 1] = k .. "x" .. tostring(v) end
     table.sort(by)
-    add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", "))
-    for i = 1, #S.sniff do add("  snf: " .. S.sniff[i]) end
-    if #S.sniff == 0 then add("  (no Movement* FireServer captured yet - walk around for a second, then SCAN again)") end
+    add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", ") .. " err=" .. tostring(S.sniffErr or "none") .. " inboundRemotes=" .. tostring(S.inboundHooked))
+    add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
+    for i = 1, #S.samples do
+      local sm = S.samples[i]
+      add("  sample " .. i .. " " .. tostring(sm.nm) .. " n=" .. tostring(sm.n) .. " capPos=" .. (sm.pos and tostring(sm.pos) or "nil") .. " capVel=" .. (sm.vel and tostring(sm.vel) or "nil"))
+      local parts = {}
+      for j = 1, math.min(sm.n, 12) do parts[j] = descSafe(sm.args[j]) end
+      add("    args: " .. table.concat(parts, " | "))
+      if sm.vecs then
+        for j = 1, math.min(#sm.vecs, 12) do
+          local vv = sm.vecs[j]
+          local dTxt = sm.pos and string.format("dRoot=%.1f", (vv.val - sm.pos).Magnitude) or "dRoot=?"
+          local vTxt = sm.vel and string.format(" dVel=%.1f", (vv.val - sm.vel).Magnitude) or ""
+          add("    vec[" .. j .. "] " .. segText(vv.segs) .. (vv.cf and " (CFrame)" or "") .. " = " .. tostring(vv.val) .. " " .. dTxt .. vTxt)
+        end
+      end
+    end
+    if #S.samples == 0 then add("  (no Movement* FireServer captured yet - walk around for a second, then SCAN again)") end
+    if #S.inbound > 0 then
+      add("  inbound samples:")
+      for i = 1, #S.inbound do add("    in: " .. S.inbound[i]) end
+    end
   end
   local text = table.concat(out, "\n")
   print(text)
@@ -762,6 +986,7 @@ local function stopAll()
   if S.gui then pcall(function() S.gui:Destroy() end) end
   S.gui = nil
   S.status, S.diag, S.flyBtn, S.autoBtn, S.lookBtn, S.modeBtn, S.spdLabel, S.smLabel = nil, nil, nil, nil, nil, nil, nil
+  S.sendBtn = nil
   if genv.IllegalFlyStop == stopAll then genv.IllegalFlyStop = nil end
 end
 
@@ -806,7 +1031,7 @@ local function buildUi()
   f.BackgroundTransparency = 0.08
   f.BorderSizePixel = 0
   f.Position = UDim2.new(0, 8, 0, 400)
-  f.Size = UDim2.new(0, 236, 0, 368)
+  f.Size = UDim2.new(0, 236, 0, 404)
   f.Active = true
   f.Parent = g
   local fc = Instance.new("UICorner")
@@ -818,7 +1043,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v5"
+  title.Text = "ILLEGAL FLY  v6"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -953,14 +1178,21 @@ local function buildUi()
   local unload = mkBtn(f, "UNLOAD [H]", 124, 276, 104, 30, 12)
   unload.MouseButton1Click:Connect(function() pcall(stopAll) end)
 
+  local sendBtn = mkBtn(f, "SEND MOVE: ON", 8, 312, 220, 30, 12)
+  sendBtn.MouseButton1Click:Connect(function()
+    S.send = not S.send
+    if refreshUi then refreshUi() end
+  end)
+  S.sendBtn = sendBtn
+
   local diag = Instance.new("TextLabel")
   diag.BackgroundTransparency = 1
   diag.TextColor3 = COL_DIM
   diag.Font = Enum.Font.Gotham
   diag.TextSize = 10
   diag.Text = "off - press F or FLY"
-  diag.Position = UDim2.new(0, 8, 0, 312)
-  diag.Size = UDim2.new(0, 222, 0, 48)
+  diag.Position = UDim2.new(0, 8, 0, 348)
+  diag.Size = UDim2.new(0, 222, 0, 50)
   diag.TextWrapped = true
   diag.TextXAlignment = Enum.TextXAlignment.Left
   diag.Parent = f
@@ -978,6 +1210,10 @@ local function buildUi()
     if S.lookBtn then
       S.lookBtn.Text = S.look and "LOOK: ON" or "LOOK: OFF"
       S.lookBtn.BackgroundColor3 = S.look and COL_ON or COL_OFF
+    end
+    if S.sendBtn then
+      S.sendBtn.Text = S.send and "SEND MOVE: ON" or "SEND MOVE: OFF"
+      S.sendBtn.BackgroundColor3 = S.send and COL_ON or COL_OFF
     end
     if S.modeBtn then
       S.modeBtn.Text = "MODE: " .. S.mode .. (S.autoSwitched and " (->CTRL)" or "")
@@ -1046,4 +1282,8 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v5 loaded: press F (or tap FLY) to fly"
+return "Illegal Fly v6 loaded: press F (or tap FLY) to fly"
+
+
+
+
