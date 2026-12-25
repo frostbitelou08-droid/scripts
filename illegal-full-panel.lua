@@ -162,6 +162,149 @@ local function getDodgeModules()
 	return true
 end
 
+-- Slide timing from akiradv/scriptsroblox, adapted to this panel's existing event tracking.
+local IS_M = {}
+local IS_Slide = { delay = 0, active = 0, total = 0, travel = 0, dashDistance = 0, dashSeconds = 0, reachMax = 0, ready = false }
+local IS_BoxHalf = 0
+local IS_Slides = setmetatable({}, {__mode = "k"})
+local IS_Flat = flat
+local IS_Tune = {QualifyPadding = 5, ContactPadding = 1.2, CloseNow = 2, ScanRange = 44, InterceptSteps = 12, FireLead = 0.10, FireGrace = 0.06, RearAim = 0.55, RearBehind = 0.20}
+local function IS_Finite(n)
+	return type(n) == "number" and n == n and math.abs(n) < math.huge
+end
+local function IS_LoadSlide()
+    local tackle = IS_M.SlideTackle
+    if type(tackle) ~= "table" then return false end
+    if type(tackle.GetSlidingUntil) ~= "function" then return false end
+    if type(tackle.GetTravel) ~= "function" then return false end
+    local constants = tackle.Constants
+    if type(constants) ~= "table" then return false end
+    local delay = constants.HitboxDelaySeconds
+    local active = constants.HitboxSeconds
+    local total = constants.TotalMotionSeconds
+    local travel = constants.Distance
+    local dashDistance = constants.StartupDashDistance
+    local dashSeconds = constants.StartupDashSeconds
+    if not (IS_Finite(delay) and IS_Finite(active) and IS_Finite(total)
+        and IS_Finite(travel) and IS_Finite(dashDistance) and IS_Finite(dashSeconds)) then
+        return false
+    end
+    if dashSeconds <= 0 or total <= dashSeconds or dashDistance <= 0 then return false end
+    local box = IS_M.Hitboxes and IS_M.Hitboxes.SlideTackle
+    if type(box) ~= "table" or typeof(box.Size) ~= "Vector3" then return false end
+    IS_Slide.delay = delay
+    IS_Slide.active = active
+    IS_Slide.total = total
+    IS_Slide.travel = travel
+    IS_Slide.dashDistance = dashDistance
+    IS_Slide.dashSeconds = dashSeconds
+    local reachMax = constants.TargetReachMaximumStuds
+    if IS_Finite(reachMax) and reachMax > 0 then
+        IS_Slide.reachMax = reachMax
+    end
+    IS_BoxHalf = math.max(box.Size.X, box.Size.Z) * 0.5
+    IS_Slide.ready = true
+    return true
+end
+
+local function IS_SlideAge(character, now)
+    local ok, untilTime = pcall(IS_M.SlideTackle.GetSlidingUntil, character)
+    if not (ok and IS_Finite(untilTime)) then return nil end
+    return now - (untilTime - IS_Slide.total)
+end
+
+local function IS_TravelAt(age)
+    if age <= 0 then return 0 end
+    local ok, value = pcall(IS_M.SlideTackle.GetTravel, age)
+    if ok and IS_Finite(value) then return value end
+    local dashSpeed = IS_Slide.dashDistance / IS_Slide.dashSeconds
+    if age <= IS_Slide.dashSeconds then return dashSpeed * age end
+    local rest = math.max(0, IS_Slide.travel - IS_Slide.dashDistance)
+    local restTime = IS_Slide.total - IS_Slide.dashSeconds
+    return IS_Slide.dashDistance + rest * math.clamp((age - IS_Slide.dashSeconds) / restTime, 0, 1)
+end
+
+local function IS_SlideThreat(hrp, entry, now, lead)
+    local root, character = entry.root, entry.character
+    local qualify = IS_BoxHalf + IS_Tune.QualifyPadding
+    local contact = IS_BoxHalf + IS_Tune.ContactPadding
+    local windowStart = IS_Slide.delay
+    local windowEnd = IS_Slide.delay + IS_Slide.active
+    local offset = IS_Flat(hrp.Position - root.Position)
+    local distance = offset.Magnitude
+    if distance > IS_Tune.ScanRange or distance < 0.05 then return nil end
+
+    local age = IS_SlideAge(character, now)
+    local direction
+    local record = IS_Slides[character]
+    if record and now - record.seen < 2.5 then
+        local packetAge = now - record.started
+        if not age or packetAge < age then age = packetAge end
+        direction = record.direction
+    end
+    if not age or age < -0.06 or age > windowEnd + IS_Tune.FireGrace then return nil end
+    if not direction then
+        local look = IS_Flat(root.CFrame.LookVector)
+        if look.Magnitude > 0.01 then direction = look.Unit end
+    end
+    if not direction then return nil end
+
+    local myVelocity = IS_Flat(hrp.AssemblyLinearVelocity)
+    local travelNow = IS_TravelAt(age)
+    local from = math.max(age, windowStart)
+    local contactAt, closestAt, closest = nil, nil, distance
+    local steps = IS_Tune.InterceptSteps
+    for index = 0, steps do
+        local moment = from + (windowEnd - from) * (index / steps)
+        if moment >= age then
+            local advance = math.max(0, IS_TravelAt(moment) - travelNow)
+            local theirPoint = IS_Flat(root.Position + direction * advance)
+            local myPoint = IS_Flat(hrp.Position + myVelocity * (moment - age))
+            local gap = (myPoint - theirPoint).Magnitude
+            if gap < closest then
+                closest, closestAt = gap, moment
+            end
+            if contactAt == nil and gap <= contact then
+                contactAt = moment
+            end
+        end
+    end
+
+    local alreadyOnTop = distance <= contact + IS_Tune.CloseNow
+    if distance <= contact then
+        contactAt = math.max(age, windowStart)
+        if closestAt == nil then closestAt = contactAt end
+    end
+
+    local target = contactAt
+    if target == nil and closestAt ~= nil and closest <= qualify then
+        target = closestAt
+    end
+
+    local rear = false
+    if target == nil and IS_Slide.reachMax > 0 and distance <= IS_Slide.reachMax then
+        local heading = myVelocity
+        if heading.Magnitude < 2 then heading = IS_Flat(hrp.CFrame.LookVector) end
+        if heading.Magnitude > 0.01 then
+            local trailing = offset.Unit:Dot(heading.Unit)
+            local aim = direction:Dot(offset.Unit)
+            if trailing >= IS_Tune.RearBehind and aim >= IS_Tune.RearAim then
+                target = math.max(age, windowStart)
+                rear = true
+            end
+        end
+    end
+
+    if target == nil then return nil end
+    if age > target + IS_Tune.FireGrace and not alreadyOnTop and not rear then return nil end
+
+    local fireAt = math.max(0, target - lead)
+    if alreadyOnTop or rear then fireAt = 0 end
+
+    return { root = root, kind = "SLIDE", fireAt = fireAt, score = target }
+end
+
+
 local function dodgeTick()
 	if not (dodgeEnabled or playing) or os.clock() - lastDodge < 0.4 then return end
 	local character = player.Character
@@ -173,12 +316,14 @@ local function dodgeTick()
 		if ok and active then return end
 	end
 	local now = workspace:GetServerTimeNow()
+	IS_M.SlideTackle, IS_M.Hitboxes = slide, hitboxes
+	if not IS_Slide.ready then pcall(IS_LoadSlide) end
 	local slideConstants = slide.Constants
 	if type(slide.GetSlidingUntil) == "function" and type(slideConstants) == "table"
 		and type(slideConstants.TotalMotionSeconds) == "number" then
 		for _, other in ipairs(Players:GetPlayers()) do
 			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if r and isOpponent(other) and (r.Position - root.Position).Magnitude <= 15 then
+			if r and isOpponent(other) and (r.Position - root.Position).Magnitude <= 44 then
 				local ok, untilTime = pcall(slide.GetSlidingUntil, other.Character)
 				if ok and type(untilTime) == "number" then
 					local started = untilTime - slideConstants.TotalMotionSeconds
@@ -213,37 +358,10 @@ local function dodgeTick()
 				-- If the start event was missed, allow a nearby released kick.
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
-			elseif attack.kind == "slide" then
-				-- Sample the game's active hit window, following the public auto-dribble approach.
-				local constants = slide.Constants
-				local age = math.max(0, now - attack.started)
-				if type(constants) == "table" and type(slide.GetTravel) == "function"
-					and type(constants.HitboxDelaySeconds) == "number" and type(constants.HitboxSeconds) == "number" then
-					local first = constants.HitboxDelaySeconds
-					local last = first + constants.HitboxSeconds
-					local box = hitboxes and hitboxes.SlideTackle
-					local half = box and typeof(box.Size) == "Vector3" and math.max(box.Size.X, box.Size.Z) * 0.5 or 3
-					local contact, qualify = half + 1.2, half + 5
-					local startAt = math.max(age, first)
-					local ok0, travelNow = pcall(slide.GetTravel, age)
-					if ok0 and type(travelNow) == "number" and startAt <= last then
-						local nearest, nearestTime, contactTime = distance, nil, nil
-						for i = 0, 12 do
-							local moment = startAt + (last - startAt) * i / 12
-							local ok1, travel = pcall(slide.GetTravel, moment)
-							if ok1 and type(travel) == "number" then
-								local enemy = flat(otherRoot.Position) + direction * math.max(0, travel - travelNow)
-								local mine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (moment - age)
-								local gap = (mine - enemy).Magnitude
-								if gap < nearest then nearest, nearestTime = gap, moment end
-								if not contactTime and gap <= contact then contactTime = moment end
-							end
-						end
-						local target = contactTime or (nearest <= qualify and nearestTime)
-						if distance <= contact + 2 then danger = true
-						elseif target and target - age <= 0.10 and age <= target + 0.06 then danger = true end
-					end
-				end
+			elseif attack.kind == "slide" and IS_Slide.ready then
+				IS_Slides[other.Character] = attack
+				local threat = IS_SlideThreat(root, {root = otherRoot, character = other.Character}, now, IS_Tune.FireLead)
+				danger = threat ~= nil and os.clock() >= threat.fireAt
 			end
 			if danger and not attack.fired then
 				local ok, available = pcall(controls.IsAvailable, "Dribble")
@@ -736,6 +854,43 @@ local function playTick()
 		end
 	end
 	playButton.Text = "Auto: " .. mode
+	local dodgeUnavailable = false
+	if controls and type(controls.IsAvailable) == "function" then
+		local ok, available = pcall(controls.IsAvailable, "Dribble")
+		dodgeUnavailable = ok and available == false
+	end
+	if controls and type(controls.GetCooldownRemaining) == "function" then
+		local ok, remaining = pcall(controls.GetCooldownRemaining, "Dribble")
+		if ok and type(remaining) == "number" and remaining > 0.05 then dodgeUnavailable = true end
+	end
+	if dodgeUnavailable and IS_Slide.ready then
+		local serverNow = workspace:GetServerTimeNow()
+		for other, attack in pairs(attacks) do
+			local enemy = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if attack.kind == "slide" and enemy and isOpponent(other) then
+				IS_Slides[other.Character] = attack
+				local ok, threat = pcall(IS_SlideThreat, root, {root = enemy, character = other.Character}, serverNow, IS_Tune.FireLead)
+				if ok and threat then
+					local direction = attack.direction or flat(enemy.AssemblyLinearVelocity)
+					if direction.Magnitude < 0.1 then direction = flat(enemy.CFrame.LookVector) end
+					if direction.Magnitude > 0.1 then
+						direction = direction.Unit
+						local side = Vector3.new(-direction.Z, 0, direction.X)
+						local offset = flat(root.Position - enemy.Position)
+						if side:Dot(offset) < 0 then side = -side end
+						local sideMove = side + forward * 0.2
+						if sideMove.Magnitude > 0.01 then
+							local cmd = sideMove.Unit
+							local moved = pcall(controllers.SetMoveCommand, character, cmd)
+							if moved then moveChar, ownedMove = character, cmd; autoSprint(true) end
+							playButton.Text = "Auto: SLIDE ESCAPE"
+							return
+						end
+					end
+				end
+			end
+		end
+	end
 	if carrying and not chargingShot then
 		for _, other in ipairs(Players:GetPlayers()) do
 			local rival = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
