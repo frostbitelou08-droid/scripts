@@ -1,5 +1,16 @@
 --[[
-    Illegal Soccer - Fly v9   (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v10  (Roblox / Delta executor, MuMu Player)
+
+    v10 (after the v9 flying scans): the codec was right and the game did send
+    our flight position, but the server kept putting the character back. v9 moved
+    the local character 70 studs/s and told the server about it in one jump; the
+    server validates the movement stream and rejected it. v10 paces the position
+    we REPORT: a stream (S.netPos) that only move S.netMax studs/s (default 34,
+    it adapt down when the game pull us back or send a MovementCorrection), and
+    the local character follow that same stream, so what you see is what the
+    server was told. SCAN now also show the server's corrections/snapshots for
+    us (decoded with the same codec). NET - / NET + buttons set the stream speed.
+
 
     v9 (after the v8 REC dump): the MovementUpdate buffer format is now KNOWN and
     hard-coded instead of being measured at runtime:
@@ -154,6 +165,8 @@ local S = {
   holdUp = false, holdDown = false,
   gentle = true, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
+  netPos = nil, netLast = 0, netMax = 34, netReverts = 0, netResync = 0, netSent = 0,
+  srvCorr = 0, srvSnap = 0, srvEcho = 0, srvPos = nil, srvAt = 0, srvLines = {}, netLabel = nil,
 }
 
 local function setp(obj, prop, value)
@@ -271,15 +284,16 @@ end
 -- ===== core: direct CFrame drive =====
 local function writeRoot(withCf, withVel)
   local root = S.root
-  if not root or not root.Parent or not S.pos then return end
+  local wp = S.netPos or S.pos
+  if not root or not root.Parent or not wp then return end
   if withCf ~= false then
     local cfNew
     if S.rot then
-      local ok, res = pcall(function() return CFrame.new(S.pos) * S.rot end)
+      local ok, res = pcall(function() return CFrame.new(wp) * S.rot end)
       if ok then cfNew = res end
     end
     if not cfNew then
-      local ok, res = pcall(function() return CFrame.new(S.pos) end)
+      local ok, res = pcall(function() return CFrame.new(wp) end)
       if ok then cfNew = res end
     end
     if root.Anchored then pcall(function() root.Anchored = false end) end
@@ -292,7 +306,30 @@ local function writeRoot(withCf, withVel)
     pcall(function() root.Velocity = v end)
   end
   S.writes += 1
-  S.lastWrite = S.pos
+  S.lastWrite = wp
+end
+
+-- v10: the position the server is TOLD. It move toward S.pos (the flight target)
+-- at most S.netMax studs/s, so every MovementUpdate carry a small, plausible
+-- step instead of a 30-stud jump that the server would reject.
+S.advanceNet = function(now)
+  if not S.on or not S.pos then return end
+  if not S.netPos then S.netPos = S.pos; S.netLast = now; return end
+  local dt = now - (S.netLast or now)
+  if dt < 0.02 then return end
+  if dt > 0.25 then dt = 0.25 end
+  S.netLast = now
+  local delta = S.pos - S.netPos
+  local dist = delta.Magnitude
+  if dist < 0.001 then return end
+  local lim = (S.netMax or 34) * dt
+  if lim < 0.02 then lim = 0.02 end
+  if dist <= lim then
+    S.netPos = S.pos
+  else
+    S.netPos = S.netPos + delta.Unit * lim
+  end
+  S.netSent += 1
 end
 
 local function initRig(root, hum)
@@ -314,6 +351,13 @@ local function initRig(root, hum)
   pcall(function() root.Anchored = false end)
   pcall(function() root:SetNetworkOwnershipAuto() end)
   pcall(function() root:SetNetworkOwner(LP) end)
+  S.netPos = root.Position
+  S.netLast = os.clock()
+  S.netReverts = 0
+  S.netResync = 0
+  S.netSent = 0
+  S.srvPos = nil
+  S.srvAt = 0
   local okO, o = pcall(function() return root:GetNetworkOwner() end)
   if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" else S.owner = "?" end
   S.moverScan = 0
@@ -370,8 +414,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v9 %s w %d fight %d seen %d pat %d codec %d/%d",
-        S.effective, S.writes, S.fights, S.bufSeen, S.bufPatched, S.codecOk, S.codecOk + S.codecBad)
+      S.diag.Text = string.format("v10 %s w %d rev %d sync %d net %.0f corr %d",
+        S.effective, S.writes, S.netReverts, S.netResync, S.netMax or 0, S.srvCorr)
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -448,7 +492,7 @@ local function step(dt)
   if not S.on then return end
   local root, hum = getRig()
   if not root then
-    S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite = nil, nil, nil, nil, nil, nil
+    S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite, S.netPos = nil, nil, nil, nil, nil, nil, nil
     return
   end
   local now = os.clock()
@@ -476,6 +520,7 @@ local function step(dt)
       pcall(function() hum.Jump = true end)
     end
     S.pos = root.Position
+    S.netPos = root.Position
     S.vel = wantVel
     S.drives += 1
     S.lastWrite = root.Position
@@ -484,14 +529,31 @@ local function step(dt)
   end
 
   -- ---------- local drive (CFRAME / SMALL / VEL) ----------
-  -- teleport (goal reset / respawn) or the game wrestling the root
-  if S.lastWrite then
-    local gap = (root.Position - S.lastWrite).Magnitude
+  -- v10 stream: the root must stay where the stream (S.netPos) say. When the
+  -- game yank it away the server disagree with our stream: resync there and
+  -- slow the stream down so the next step is accepted.
+  if S.netPos then
+    local gap = (root.Position - S.netPos).Magnitude
     if gap > 30 then
+      S.netPos = root.Position
       S.pos = root.Position
       S.vel = ZERO
-    elseif gap > 0.75 then
+      S.netLast = now
+    elseif gap > 1.2 then
       S.fights += 1
+      S.netReverts += 1
+      S.netPos = root.Position
+      S.netLast = now
+      if (S.netMax or 34) > 6 then S.netMax = math.max(6, (S.netMax or 34) * 0.72) end
+    end
+  end
+  if S.srvPos and S.netPos and (now - (S.srvAt or 0)) < 0.4 then
+    local sd = (S.srvPos - S.netPos).Magnitude
+    if sd > 1.5 then
+      S.netResync += 1
+      S.netPos = S.srvPos
+      S.netLast = now
+      if (S.netMax or 34) > 6 then S.netMax = math.max(6, (S.netMax or 34) * 0.75) end
     end
   end
 
@@ -551,6 +613,7 @@ local function step(dt)
   local okO, o = pcall(function() return root:GetNetworkOwner() end)
   if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" end
   S.root = root
+  if S.advanceNet then S.advanceNet(now) end
   if mode == "VEL" then
     writeRoot(false, true)
   else
@@ -1123,9 +1186,10 @@ local function capturePacket(nm, ...)
           end
         end
       end
-      -- v9 FLY: rewrite the outgoing buffer with our flight position
-      if S.on and S.pos then
-        local nb = patchBuf(b, S.pos)
+      -- v10 FLY: rewrite the outgoing buffer with the stream position (the one
+      -- the local root already carry, so the packet change is 0-1 stud)
+      if S.on and (S.netPos or S.pos) then
+        local nb = patchBuf(b, S.netPos or S.pos)
         if nb then
           S.bufPatched += 1
           local out = { n = packed.n }
@@ -1246,6 +1310,39 @@ local function recordInbound(nm, packed)
   S.inbound[#S.inbound + 1] = tostring(nm) .. " <- (" .. tostring(packed.n) .. "): " .. table.concat(parts, " | ")
 end
 
+-- v10: what the SERVER say about us - corrections, snapshots, our own echo.
+local function scanSrvInbound(nm, packed)
+  local mine = false
+  local pos = nil
+  for i = 1, math.min(packed.n, 8) do
+    local v = packed[i]
+    if v == LP then mine = true end
+    local tv = typ(v)
+    if tv == "buffer" then
+      local tb = bytesOfBuf(v)
+      if tb and #tb >= 8 then
+        local dx, dy, dz = decodeBufPos(tb)
+        if dx then pos = Vector3.new(dx, dy, dz) end
+      end
+    elseif tv == "Vector3" then
+      pos = v
+    end
+  end
+  if nm == "MovementCorrection" then
+    S.srvCorr += 1
+    if pos then S.srvPos, S.srvAt = pos, os.clock() end
+    if #S.srvLines < 10 then
+      local parts = {}
+      for i = 1, math.min(packed.n, 6) do parts[i] = descSafe(packed[i]) end
+      S.srvLines[#S.srvLines + 1] = "CORR mine=" .. tostring(mine) .. " pos=" .. (pos and tostring(pos) or "nil") .. " args=" .. table.concat(parts, " | ")
+    end
+  elseif mine then
+    if nm == "MovementSnapshot" then S.srvSnap += 1 elseif nm == "MovementUpdate" then S.srvEcho += 1 end
+    if pos then S.srvPos, S.srvAt = pos, os.clock() end
+    if #S.srvLines < 10 then S.srvLines[#S.srvLines + 1] = nm .. " me pos=" .. (pos and tostring(pos) or "nil") end
+  end
+end
+
 local function installSniff()
   if S.sniffHooked then return end
   S.sniffHooked = true
@@ -1299,8 +1396,9 @@ local function installSniff()
         local nm = d.Name
         pcall(function()
           d.OnClientEvent:Connect(function(...)
-            if #S.inbound >= 8 then return end
             local packed = table.pack(...)
+            pcall(scanSrvInbound, nm, packed)
+            if #S.inbound >= 8 then return end
             local okR, errR = pcall(recordInbound, nm, packed)
             if not okR then S.sniffErr = "in:" .. tostring(errR) end
           end)
@@ -1315,7 +1413,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v9 SCAN ===")
+  add("=== ILLEGAL FLY v10 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -1409,6 +1507,9 @@ local function doScan()
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
+    add("STREAM v10: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " reverts=" .. tostring(S.netReverts) .. " resync=" .. tostring(S.netResync) .. " sent=" .. tostring(S.netSent))
+    add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
+    for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
       local sm = S.samples[i]
       add("  sample " .. i .. " " .. tostring(sm.nm) .. " n=" .. tostring(sm.n) .. " capPos=" .. (sm.pos and tostring(sm.pos) or "nil") .. " capVel=" .. (sm.vel and tostring(sm.vel) or "nil"))
@@ -1550,7 +1651,7 @@ local function buildUi()
   f.BackgroundTransparency = 0.08
   f.BorderSizePixel = 0
   f.Position = UDim2.new(0, 8, 0, 400)
-  f.Size = UDim2.new(0, 236, 0, 444)
+  f.Size = UDim2.new(0, 236, 0, 478)
   f.Active = true
   f.Parent = g
   local fc = Instance.new("UICorner")
@@ -1562,7 +1663,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v8"
+  title.Text = "ILLEGAL FLY  v10"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -1704,6 +1805,29 @@ local function buildUi()
   end)
   S.sendBtn = sendBtn
 
+  local netMinus = mkBtn(f, "NET -", 8, 384, 66, 30, 12)
+  netMinus.MouseButton1Click:Connect(function()
+    S.netMax = math.max(4, (S.netMax or 34) - 6)
+    S.netLast = os.clock()
+    if refreshUi then refreshUi() end
+  end)
+  local netPlus = mkBtn(f, "NET +", 80, 384, 66, 30, 12)
+  netPlus.MouseButton1Click:Connect(function()
+    S.netMax = math.min(140, (S.netMax or 34) + 6)
+    S.netLast = os.clock()
+    if refreshUi then refreshUi() end
+  end)
+  local netLabel = Instance.new("TextLabel")
+  netLabel.BackgroundTransparency = 1
+  netLabel.TextColor3 = COL_DIM
+  netLabel.Font = Enum.Font.GothamBold
+  netLabel.TextSize = 11
+  netLabel.Text = "stream 34/s"
+  netLabel.Position = UDim2.new(0, 152, 0, 384)
+  netLabel.Size = UDim2.new(0, 78, 0, 30)
+  netLabel.Parent = f
+  S.netLabel = netLabel
+
   local recBtn = mkBtn(f, "REC 5s (walk, FLY off)", 8, 348, 150, 30, 11)
   recBtn.MouseButton1Click:Connect(function()
     if S.rec.on then pcall(finishRec) else pcall(startRec) end
@@ -1723,7 +1847,7 @@ local function buildUi()
   diag.Font = Enum.Font.Gotham
   diag.TextSize = 10
   diag.Text = "off - press F or FLY"
-  diag.Position = UDim2.new(0, 8, 0, 386)
+  diag.Position = UDim2.new(0, 8, 0, 418)
   diag.Size = UDim2.new(0, 222, 0, 50)
   diag.TextWrapped = true
   diag.TextXAlignment = Enum.TextXAlignment.Left
@@ -1754,6 +1878,7 @@ local function buildUi()
       S.modeBtn.Text = "MODE: " .. S.mode .. (S.autoSwitched and " (->CTRL)" or "")
       S.modeBtn.BackgroundColor3 = (S.mode == "CTRL3D" or S.autoSwitched) and COL_WARN or COL_OFF
     end
+    if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 34) + 0.5)) end
     if S.spdLabel then S.spdLabel.Text = string.format("SPD %d", math.floor(S.speed + 0.5)) end
     if S.smLabel then S.smLabel.Text = string.format("SM %d", math.floor(S.smooth + 0.5)) end
   end
@@ -1817,7 +1942,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v7 loaded: press F (or tap FLY) to fly"
+return "Illegal Fly v10 loaded: press F (or tap FLY) to fly"
 
 
 
