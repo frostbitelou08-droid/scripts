@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "3"
+versionBox.Text = "4"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -893,7 +893,18 @@ local function playTick()
 			end
 		end
 		if shotTarget and shotClearance >= 3.5 and not chargingShot then
-			if not tryShot(shotTarget) then mode = "NO SHOT CONTROL" end
+			if tryShot(shotTarget) then
+				local toward = flat(goal - root.Position)
+				if toward.Magnitude > 0.1 then
+					local direction = toward.Unit
+					local ok = pcall(controllers.SetMoveCommand, character, direction)
+					if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
+				end
+				playButton.Text = "Auto: FLICK"
+				return
+			else
+				mode = "NO SHOT CONTROL"
+			end
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
 		end
@@ -929,13 +940,19 @@ local function playTick()
 			local pickupDistance = flat(ball - root.Position).Magnitude
 			local toBall = flat(ball - root.Position)
 			local closingSpeed = toBall.Magnitude > 0.1 and math.max(0, flat(root.AssemblyLinearVelocity):Dot(toBall.Unit)) or 0
-			local jumpDistance = math.clamp(3.8 + closingSpeed * 0.06, 4.2, 6.5)
+			local jumpDistance = math.clamp(3.6 + closingSpeed * 0.045, 3.9, 5.8)
 			if pickupDistance > 3 and pickupDistance <= jumpDistance and os.clock() - lastPickupJump > 3
 				and humanoid.FloorMaterial ~= Enum.Material.Air then
 				lastPickupJump = os.clock()
 				pickupRunDirection = toBall.Magnitude > 0.1 and toBall.Unit or nil
-				pickupRunUntil = os.clock() + 0.65
+				pickupRunUntil = os.clock() + 0.9
+				if pickupRunDirection then
+					local ok = pcall(controllers.SetMoveCommand, character, pickupRunDirection)
+					if ok then moveChar, ownedMove = character, pickupRunDirection; autoSprint(true) end
+				end
 				contestJump(humanoid, true)
+				playButton.Text = "Auto: PICKUP JUMP"
+				return
 			end
 			local nearestOpponent, nearestDistance = nil, math.huge
 			for _, other in ipairs(Players:GetPlayers()) do
@@ -1267,7 +1284,8 @@ local function reapplyMove()
 	if not alive or not playing or not moveChar or not moveChar.Parent or not ownedMove then return end
 	if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A)
 		or UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.D) then return end
-	if dodge and type(dodge.IsDribbling) == "function" then
+	local committedRun = chargingShot or (pickupRunDirection and os.clock() < pickupRunUntil)
+	if not committedRun and dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
 		if ok and active then return end
 	end
