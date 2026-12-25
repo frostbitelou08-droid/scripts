@@ -1,32 +1,42 @@
 --[[
-    Illegal Soccer - Fly v3   (Roblox / Delta executor, MuMu Player)
-    Direct client-side flight that cannot be fought by the game's own controller.
+    Illegal Soccer - Fly v4   (Roblox / Delta executor, MuMu Player)
 
-    v1 used a physics constraint (LinearVelocity) + PlatformStand. If the game's
-    character controller writes the HumanoidRootPart position/velocity every frame,
-    or the root is anchored/re-simulated, the constraint loses and nothing happens.
-    v2 anchored the root and wrote CFrame locally: it moved on MY screen but the
-    server (which still owned the anchored part) sent the old position back, so it
-    teleported back and nobody else saw it. Anchored parts never replicate client
-    CFrame changes.
-    v3 keeps the root UNANCHORED and network-owned by the client, and write the
-    CFrame + velocity in every update phase (RenderStepped, Stepped, Heartbeat) so
-    the write always lands after the game's own controller and replicate to the
-    server / other players.
+    v3 wrote CFrame + velocity locally on an unanchored, supposedly client-owned
+    root. It still snapped back on the player's screen and nobody else saw it move:
+    this game moves characters with ITS OWN controller
+    (ReplicatedStorage.Modules.Characters.CharacterControllers, the same module the
+    v35 bot steers with SetMoveCommand), which keeps the real position on its side.
+    A local physics/CFrame write loses that fight.
+
+    v4 therefore:
+      * drives through the game's OWN movement API (SetMoveCommand with a full 3D
+        flight vector + Jump while climbing) when the local write is being fought,
+      * neutralizes everything that can fight a local write: every mover/constraint
+        inside the character is disabled every tick, the game's move command is
+        zeroed, PlatformStand + Physics state are held,
+      * has a SCAN button that dumps the game's movement modules, remotes, the
+        character's constraints and the root's network owner to the clipboard.
+
+    Modes (MODE button cycles): AUTO -> CFRAME -> SMALL -> VEL -> CTRL3D
+      AUTO    starts as CFRAME; if the game keeps overwriting the position it
+              switches itself to CTRL3D (the game's own controller).
+      CFRAME  local CFrame + velocity (v3 approach, now with movers disabled).
+      SMALL   same, capped at ~30 studs/s - for teleport-style anti-cheat.
+      VEL     local velocity only (physics moves the part).
+      CTRL3D  the game's own SetMoveCommand with a 3D vector (+ jump to climb).
 
     Load in Delta:
       loadstring(game:HttpGet("https://raw.githubusercontent.com/frostbitelou08-droid/scripts/main/illegal-fly.lua"))()
 
     Keys: F = fly on/off, H = unload, W A S D = steer, Space = up, LeftShift / LeftCtrl = down.
-    AUTO BALL (default ON): while flying, the bot carries you to the ball (around it)
-    so you win headers and loose balls without touching anything. Any steering key,
-    UP/DOWN button or the game's own joystick takes over for a moment.
+    AUTO BALL (default ON): while flying, it carries you to the ball.
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
+local RS = game:GetService("ReplicatedStorage")
 local LP = Players.LocalPlayer
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
@@ -38,7 +48,16 @@ local COL_OFF = Color3.fromRGB(48, 55, 72)
 local COL_BG = Color3.fromRGB(18, 20, 30)
 local COL_TXT = Color3.fromRGB(240, 242, 250)
 local COL_DIM = Color3.fromRGB(150, 160, 180)
+local COL_WARN = Color3.fromRGB(230, 150, 60)
 local ZERO = Vector3.new(0, 0, 0)
+
+local MODES = { "AUTO", "CFRAME", "SMALL", "VEL", "CTRL3D" }
+
+local MOVER_CLASSES = {
+  AlignPosition = true, AlignOrientation = true, LinearVelocity = true, AngularVelocity = true,
+  VectorForce = true, VectorVelocity = true, Torque = true,
+  BodyVelocity = true, BodyPosition = true, BodyGyro = true, BodyAngularVelocity = true, BodyForce = true,
+}
 
 local S = {
   on = false,
@@ -47,10 +66,14 @@ local S = {
   look = false,
   auto = true,
   hover = 2.5,
-  gui = nil, status = nil, diag = nil, flyBtn = nil, autoBtn = nil, lookBtn = nil, spdLabel = nil, smLabel = nil,
+  mode = "AUTO",
+  effective = "CFRAME",
+  gui = nil, status = nil, diag = nil, flyBtn = nil, autoBtn = nil, lookBtn = nil, modeBtn = nil, spdLabel = nil, smLabel = nil,
   root = nil, hum = nil, pos = nil, vel = nil, rot = nil, oldAnchored = nil,
   lastWrite = nil, manualUntil = 0, lastUi = 0, writes = 0, fights = 0, stateAt = 0,
-  lastStepped = 0, owner = "?", steps = 0,
+  owner = "?", steps = 0, drives = 0,
+  fightsAtMark = 0, markAt = 0, autoSwitched = false,
+  movers = {}, moverScan = 0, ctrlAt = 0, ctrl = nil, ctrlTried = 0,
   conns = {},
   keys = {},
   holdUp = false, holdDown = false,
@@ -58,6 +81,12 @@ local S = {
 
 local function setp(obj, prop, value)
   return pcall(function() obj[prop] = value end)
+end
+
+local function typ(v)
+  local ok, r = pcall(typeof, v)
+  if ok then return r end
+  return type(v)
 end
 
 local function connect(sig, fn)
@@ -77,6 +106,10 @@ local function loadCfg()
       if sm then S.smooth = math.clamp(tonumber(sm) or 12, 2, 40) end
       if t:find('"look"%s*:%s*true') then S.look = true end
       if t:find('"auto"%s*:%s*false') then S.auto = false end
+      local md = t:match('"mode"%s*:%s*"(%u+)"')
+      if md then
+        for _, m in ipairs(MODES) do if m == md then S.mode = md end end
+      end
     end
   end)
 end
@@ -84,9 +117,9 @@ end
 local function saveCfg()
   pcall(function()
     if type(writefile) == "function" then
-      writefile(CFG_FILE, string.format('{"speed":%d,"smooth":%d,"look":%s,"auto":%s}',
+      writefile(CFG_FILE, string.format('{"speed":%d,"smooth":%d,"look":%s,"auto":%s,"mode":"%s"}',
         math.floor(S.speed + 0.5), math.floor(S.smooth + 0.5),
-        S.look and "true" or "false", S.auto and "true" or "false"))
+        S.look and "true" or "false", S.auto and "true" or "false", S.mode))
     end
   end)
 end
@@ -114,25 +147,73 @@ local function getBall()
   return nil
 end
 
+-- the game's own movement module (same one the v35 bot uses)
+local CTL_PATH = "Modules.Characters.CharacterControllers"
+local function getControllers()
+  local now = os.clock()
+  if S.ctrl then return S.ctrl end
+  if now - S.ctrlTried < 1 then return nil end
+  S.ctrlTried = now
+  local ok, mod = pcall(function()
+    local node = RS
+    for part in string.gmatch(CTL_PATH, "[^.]+") do
+      node = node and node:FindFirstChild(part)
+      if not node then return nil end
+    end
+    if node and node:IsA("ModuleScript") then return require(node) end
+    return nil
+  end)
+  if ok and type(mod) == "table" then S.ctrl = mod end
+  return S.ctrl
+end
+
+local function scanMovers()
+  S.movers = {}
+  local char = S.root and S.root.Parent
+  if not char then return end
+  local ok, desc = pcall(function() return char:GetDescendants() end)
+  if not ok or type(desc) ~= "table" then return end
+  for _, d in ipairs(desc) do
+    if MOVER_CLASSES[d.ClassName] then
+      S.movers[#S.movers + 1] = d
+    end
+  end
+end
+
+local function disableMovers()
+  for i = #S.movers, 1, -1 do
+    local d = S.movers[i]
+    if d and d.Parent then
+      if d.Enabled == true then pcall(function() d.Enabled = false end) end
+    else
+      table.remove(S.movers, i)
+    end
+  end
+end
+
 -- ===== core: direct CFrame drive =====
-local function writeRoot()
+local function writeRoot(withCf, withVel)
   local root = S.root
   if not root or not root.Parent or not S.pos then return end
-  local cfNew
-  if S.rot then
-    local ok, res = pcall(function() return CFrame.new(S.pos) * S.rot end)
-    if ok then cfNew = res end
+  if withCf ~= false then
+    local cfNew
+    if S.rot then
+      local ok, res = pcall(function() return CFrame.new(S.pos) * S.rot end)
+      if ok then cfNew = res end
+    end
+    if not cfNew then
+      local ok, res = pcall(function() return CFrame.new(S.pos) end)
+      if ok then cfNew = res end
+    end
+    if root.Anchored then pcall(function() root.Anchored = false end) end
+    if cfNew then pcall(function() root.CFrame = cfNew end) end
   end
-  if not cfNew then
-    local ok, res = pcall(function() return CFrame.new(S.pos) end)
-    if ok then cfNew = res end
+  if withVel ~= false then
+    local v = S.vel or ZERO
+    pcall(function() root.AssemblyLinearVelocity = v end)
+    pcall(function() root.AssemblyAngularVelocity = ZERO end)
+    pcall(function() root.Velocity = v end)
   end
-  if root.Anchored then pcall(function() root.Anchored = false end) end
-  if cfNew then pcall(function() root.CFrame = cfNew end) end
-  local v = S.vel or ZERO
-  pcall(function() root.AssemblyLinearVelocity = v end)
-  pcall(function() root.AssemblyAngularVelocity = ZERO end)
-  pcall(function() root.Velocity = v end)
   S.writes += 1
   S.lastWrite = S.pos
 end
@@ -147,18 +228,19 @@ local function initRig(root, hum)
   S.rot = okRot and rot or nil
   S.lastWrite = root.Position
   S.writes = 0
+  S.drives = 0
   S.fights = 0
+  S.fightsAtMark = 0
+  S.markAt = os.clock()
+  S.autoSwitched = false
   S.steps = 0
-  -- keep the root unanchored so the client physics/replication actually carry it
   pcall(function() root.Anchored = false end)
-  -- claim network ownership of the character (pcall: only the server may refuse)
   pcall(function() root:SetNetworkOwnershipAuto() end)
   pcall(function() root:SetNetworkOwner(LP) end)
-  pcall(function() hum.PlatformStand = true end)
-  pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
-  -- remember who owns the root, for the diagnostic line
   local okO, o = pcall(function() return root:GetNetworkOwner() end)
   if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" else S.owner = "?" end
+  S.moverScan = 0
+  scanMovers()
   S.stateAt = os.clock()
 end
 
@@ -166,54 +248,28 @@ local function pushUi(now)
   if now - S.lastUi < 0.1 then return end
   S.lastUi = now
   if S.status then
-    if S.on and S.pos then
-      S.status.Text = string.format("FLY: ON  y=%.0f  v=%.0f  spd %d", S.pos.Y, (S.vel or ZERO).Magnitude, math.floor(S.speed + 0.5))
+    if S.on then
+      if S.effective == "CTRL3D" then
+        S.status.Text = string.format("FLY: ON (game ctrl)  y=%.0f  moves %d", S.pos and S.pos.Y or 0, S.drives)
+      else
+        S.status.Text = string.format("FLY: ON [%s]  y=%.0f  v=%.0f", S.effective, S.pos and S.pos.Y or 0, (S.vel or ZERO).Magnitude)
+      end
     else
       S.status.Text = "FLY: OFF  [F]"
     end
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v3 CFrame+vel  writes %d  fights %d  anch %s  owner %s",
-        S.writes, S.fights, (S.root and S.root.Anchored) and "YES" or "no", S.owner)
+      S.diag.Text = string.format("v4 %s  w %d  fight %d  ctrl %s  mov %d  owner %s",
+        S.effective, S.writes, S.fights, S.ctrl and "found" or "-", #S.movers, S.owner)
     else
       S.diag.Text = "off - press F or FLY"
     end
   end
 end
 
-local function step(dt)
-  dt = math.clamp(dt or 0.016, 0.001, 0.1)
-  if not S.on then return end
-  local root, hum = getRig()
-  if not root then
-    S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite = nil, nil, nil, nil, nil, nil
-    return
-  end
-  if S.root ~= root then
-    initRig(root, hum)
-  else
-    S.hum = hum
-    if root.Anchored then pcall(function() root.Anchored = false end) end
-    if hum.PlatformStand ~= true then pcall(function() hum.PlatformStand = true end) end
-    if os.clock() - S.stateAt > 0.5 then
-      S.stateAt = os.clock()
-      pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
-    end
-  end
-
-  -- teleport (goal reset / respawn) or the game wrestling the root
-  if S.lastWrite then
-    local gap = (root.Position - S.lastWrite).Magnitude
-    if gap > 30 then
-      S.pos = root.Position
-      S.vel = ZERO
-    elseif gap > 0.75 then
-      S.fights += 1
-    end
-  end
-
-  -- inputs
+-- desired velocity for this frame (manual keys, or auto-ball)
+local function steer(curPos, root, hum, now)
   local cam = Workspace.CurrentCamera
   local camCf = (cam and cam.CFrame) or root.CFrame
   local look = camCf.LookVector or Vector3.new(0, 0, -1)
@@ -244,7 +300,6 @@ local function step(dt)
     end
   end
 
-  local now = os.clock()
   if move.Magnitude > 0.05 or vertical ~= 0 then S.manualUntil = now + 0.7 end
   local manualActive = now < S.manualUntil
 
@@ -264,7 +319,7 @@ local function step(dt)
     if ball then
       local bp = ball.Position
       local target = Vector3.new(bp.X, bp.Y + S.hover, bp.Z)
-      local delta = target - S.pos
+      local delta = target - curPos
       local dist = delta.Magnitude
       if dist > 0.35 then
         local sp = math.min(speed * 1.15, dist * 7 + 6)
@@ -272,10 +327,78 @@ local function step(dt)
       end
     end
   end
+  return targetVel
+end
 
+local function step(dt)
+  dt = math.clamp(dt or 0.016, 0.001, 0.1)
+  if not S.on then return end
+  local root, hum = getRig()
+  if not root then
+    S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite = nil, nil, nil, nil, nil, nil
+    return
+  end
+  local now = os.clock()
+  if S.root ~= root then
+    initRig(root, hum)
+  else
+    S.hum = hum
+  end
+
+  local mode = S.mode
+  if mode == "AUTO" then mode = S.autoSwitched and "CTRL3D" or "CFRAME" end
+  S.effective = mode
+
+  -- ---------- the game's own controller ----------
+  if mode == "CTRL3D" then
+    if root.Anchored then pcall(function() root.Anchored = false end) end
+    if hum.PlatformStand then pcall(function() hum.PlatformStand = false end) end
+    local wantVel = steer(root.Position, root, hum, now)
+    local dir = wantVel.Magnitude > 0.3 and wantVel.Unit or ZERO
+    local ctrl = getControllers()
+    if ctrl and type(ctrl.SetMoveCommand) == "function" then
+      pcall(ctrl.SetMoveCommand, root.Parent, dir)
+    end
+    if dir.Y > 0.25 and hum.FloorMaterial ~= Enum.Material.Air then
+      pcall(function() hum.Jump = true end)
+    end
+    S.pos = root.Position
+    S.vel = wantVel
+    S.drives += 1
+    S.lastWrite = root.Position
+    pushUi(now)
+    return
+  end
+
+  -- ---------- local drive (CFRAME / SMALL / VEL) ----------
+  -- teleport (goal reset / respawn) or the game wrestling the root
+  if S.lastWrite then
+    local gap = (root.Position - S.lastWrite).Magnitude
+    if gap > 30 then
+      S.pos = root.Position
+      S.vel = ZERO
+    elseif gap > 0.75 then
+      S.fights += 1
+    end
+  end
+
+  -- AUTO: if the game keeps overwriting the local write, hand over to its controller
+  if S.mode == "AUTO" and not S.autoSwitched then
+    if now - S.markAt > 1.2 then
+      if S.fights - S.fightsAtMark >= 6 then
+        S.autoSwitched = true
+        print("[IllegalFly] local write is being fought (" .. tostring(S.fights - S.fightsAtMark) .. "/s) - switching to CTRL3D")
+      end
+      S.fightsAtMark = S.fights
+      S.markAt = now
+    end
+  end
+
+  local targetVel = steer(S.pos, root, hum, now)
   local a = 1 - math.exp(-dt * S.smooth)
   S.vel = S.vel + (targetVel - S.vel) * a
   if S.vel.Magnitude < 0.05 then S.vel = ZERO end
+  if mode == "SMALL" and S.vel.Magnitude > 30 then S.vel = S.vel.Unit * 30 end
 
   S.pos = S.pos + S.vel * dt
   if S.pos.Y < -30 then S.pos = Vector3.new(S.pos.X, -30, S.pos.Z) end
@@ -290,8 +413,31 @@ local function step(dt)
     end
   end
 
+  -- neutralize whatever the game uses to move the character
+  if now - S.moverScan > 0.4 then S.moverScan = now; scanMovers() end
+  disableMovers()
+  if now - S.ctrlAt > 0.05 then
+    S.ctrlAt = now
+    local ctrl = getControllers()
+    if ctrl and type(ctrl.SetMoveCommand) == "function" then
+      pcall(ctrl.SetMoveCommand, root.Parent, ZERO)
+    end
+  end
+  if root.Anchored then pcall(function() root.Anchored = false end) end
+  if hum.PlatformStand ~= true then pcall(function() hum.PlatformStand = true end) end
+  if now - S.stateAt > 0.5 then
+    S.stateAt = now
+    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+  end
+  local okO, o = pcall(function() return root:GetNetworkOwner() end)
+  if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" end
+
   S.root = root
-  writeRoot()
+  if mode == "VEL" then
+    writeRoot(false, true)
+  else
+    writeRoot(true, true)
+  end
   pushUi(now)
 end
 
@@ -299,20 +445,103 @@ local function onHeartbeat(dt)
   if not S.on then return end
   local root = S.root
   if root and root.Parent and S.pos then
+    if S.effective == "CTRL3D" then return end
     if root.Anchored then pcall(function() root.Anchored = false end) end
-    writeRoot()
+    if S.effective == "VEL" then writeRoot(false, true) else writeRoot(true, true) end
+    if S.effective ~= "VEL" then disableMovers() end
   end
 end
 
--- re-apply the frame's position right before physics and again after it, so the
--- game's own controller cannot leave us at its old position
+-- re-apply the frame's position right before physics so the game's controller
+-- and physics resolution cannot leave us at their old position
 local function onStepped(t, dt)
   if not S.on then return end
+  if S.effective == "CTRL3D" or S.effective == "VEL" then return end
   local root = S.root
   if root and root.Parent and S.pos then
     S.steps += 1
-    writeRoot()
+    writeRoot(true, true)
+    disableMovers()
   end
+end
+
+-- ===== scan =====
+local function doScan()
+  local out = {}
+  local function add(s) out[#out + 1] = tostring(s) end
+  add("=== ILLEGAL FLY v4 SCAN ===")
+  local root, hum = getRig()
+  if not root then add("no character / alive rig right now") end
+  if root then
+    local char = root.Parent
+    add("root=" .. root.Name .. " anchored=" .. tostring(root.Anchored) .. " massless=" .. tostring(root.Massless) .. " owner=" .. tostring(S.owner))
+    pcall(function()
+      local o = root:GetNetworkOwner()
+      add("GetNetworkOwner=" .. (o and o.Name or "nil(server)"))
+    end)
+    if hum then
+      add("humanoid: platformStand=" .. tostring(hum.PlatformStand) .. " walkspeed=" .. tostring(hum.WalkSpeed) .. " state=" .. tostring(hum:GetState()) .. " rootPart=" .. tostring(hum.RootPart and hum.RootPart.Name))
+    end
+    if char then
+      local counts, movers = {}, {}
+      local ok, desc = pcall(function() return char:GetDescendants() end)
+      if ok and desc then
+        for _, d in ipairs(desc) do
+          counts[d.ClassName] = (counts[d.ClassName] or 0) + 1
+          if MOVER_CLASSES[d.ClassName] then movers[#movers + 1] = d:GetFullName() .. "(" .. d.ClassName .. ") enabled=" .. tostring(d.Enabled) end
+        end
+        local names = {}
+        for k in pairs(counts) do names[#names + 1] = k .. "x" .. counts[k] end
+        table.sort(names)
+        add("char classes: " .. table.concat(names, ", "))
+      end
+      add("movers(" .. #movers .. "): " .. table.concat(movers, "; "))
+    end
+  end
+  add("gravity=" .. tostring(Workspace.Gravity))
+  local ctrl = getControllers()
+  if ctrl then
+    local keys = {}
+    for k, v in pairs(ctrl) do keys[#keys + 1] = tostring(k) .. ":" .. typ(v) end
+    table.sort(keys)
+    add("CharacterControllers keys(" .. #keys .. "): " .. table.concat(keys, ", "))
+    local subs = {}
+    for k, v in pairs(ctrl) do
+      if type(v) == "table" and v ~= ctrl then
+        local sub, n = {}, 0
+        for k2, v2 in pairs(v) do
+          n = n + 1
+          if n <= 25 then sub[#sub + 1] = tostring(k2) .. ":" .. typ(v2) end
+        end
+        subs[#subs + 1] = "." .. tostring(k) .. "{" .. table.concat(sub, ", ") .. "}"
+      end
+    end
+    add(table.concat(subs, " | "))
+  else
+    add("CharacterControllers: NOT FOUND or require failed")
+  end
+  local remotes = RS:FindFirstChild("Remotes")
+  if remotes then
+    local n, all = 0, {}
+    local ok, desc = pcall(function() return remotes:GetDescendants() end)
+    if ok and desc then
+      for _, d in ipairs(desc) do
+        if d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent") or d:IsA("RemoteFunction") then
+          n = n + 1
+          if n <= 80 then all[#all + 1] = d.Name end
+        end
+      end
+    end
+    add("remotes(" .. n .. "): " .. table.concat(all, ", "))
+  else
+    add("Remotes: not found")
+  end
+  local text = table.concat(out, "\n")
+  print(text)
+  pcall(function() if type(setclipboard) == "function" then setclipboard(text) end end)
+  pcall(function() if type(writefile) == "function" then writefile("illegal-fly-scan.txt", text) end end)
+  if S.status then S.status.Text = "SCAN done - copied to clipboard" end
+  return text
 end
 
 -- ===== toggle / stop =====
@@ -324,7 +553,7 @@ local function setFly(on)
   if on then
     local root, hum = getRig()
     if not root then
-      if refreshUi then refreshUi() end
+      if S.status then S.status.Text = "no character yet - spawn first" end
       return
     end
     S.on = true
@@ -342,10 +571,24 @@ local function setFly(on)
       pcall(function() hum.PlatformStand = false end)
       pcall(function() hum:ChangeState(Enum.HumanoidStateType.Freefall) end)
     end
+    local ctrl = S.ctrl
+    if ctrl and root and type(ctrl.SetMoveCommand) == "function" then pcall(ctrl.SetMoveCommand, root.Parent, ZERO) end
     S.root, S.hum, S.pos, S.vel, S.rot, S.lastWrite = nil, nil, nil, nil, nil, nil
   end
   if refreshUi then refreshUi() end
+  S.lastUi = 0
   pushUi(os.clock())
+end
+
+local function cycleMode()
+  local idx = 1
+  for i, m in ipairs(MODES) do if m == S.mode then idx = i end end
+  S.mode = MODES[(idx % #MODES) + 1]
+  S.autoSwitched = false
+  S.fightsAtMark = S.fights
+  S.markAt = os.clock()
+  saveCfg()
+  if refreshUi then refreshUi() end
 end
 
 local function stopAll()
@@ -355,7 +598,7 @@ local function stopAll()
   if RunService.UnbindFromRenderStep then pcall(function() RunService:UnbindFromRenderStep("IllegalFlyStep") end) end
   if S.gui then pcall(function() S.gui:Destroy() end) end
   S.gui = nil
-  S.status, S.diag, S.flyBtn, S.autoBtn, S.lookBtn, S.spdLabel, S.smLabel = nil, nil, nil, nil, nil, nil, nil
+  S.status, S.diag, S.flyBtn, S.autoBtn, S.lookBtn, S.modeBtn, S.spdLabel, S.smLabel = nil, nil, nil, nil, nil, nil, nil
   if genv.IllegalFlyStop == stopAll then genv.IllegalFlyStop = nil end
 end
 
@@ -399,8 +642,8 @@ local function buildUi()
   f.BackgroundColor3 = COL_BG
   f.BackgroundTransparency = 0.08
   f.BorderSizePixel = 0
-  f.Position = UDim2.new(0, 8, 0, 420)
-  f.Size = UDim2.new(0, 236, 0, 310)
+  f.Position = UDim2.new(0, 8, 0, 400)
+  f.Size = UDim2.new(0, 236, 0, 368)
   f.Active = true
   f.Parent = g
   local fc = Instance.new("UICorner")
@@ -412,7 +655,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v3"
+  title.Text = "ILLEGAL FLY  v4"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -538,7 +781,13 @@ local function buildUi()
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then S.holdDown = false end
   end)
 
-  local unload = mkBtn(f, "UNLOAD [H]", 8, 238, 220, 30, 12)
+  local modeBtn = mkBtn(f, "MODE: AUTO", 8, 240, 220, 30, 12)
+  modeBtn.MouseButton1Click:Connect(function() cycleMode() end)
+  S.modeBtn = modeBtn
+
+  local scanBtn = mkBtn(f, "SCAN", 8, 276, 108, 30, 12)
+  scanBtn.MouseButton1Click:Connect(function() pcall(doScan) end)
+  local unload = mkBtn(f, "UNLOAD [H]", 124, 276, 104, 30, 12)
   unload.MouseButton1Click:Connect(function() pcall(stopAll) end)
 
   local diag = Instance.new("TextLabel")
@@ -547,8 +796,8 @@ local function buildUi()
   diag.Font = Enum.Font.Gotham
   diag.TextSize = 10
   diag.Text = "off - press F or FLY"
-  diag.Position = UDim2.new(0, 8, 0, 272)
-  diag.Size = UDim2.new(0, 222, 0, 30)
+  diag.Position = UDim2.new(0, 8, 0, 312)
+  diag.Size = UDim2.new(0, 222, 0, 48)
   diag.TextWrapped = true
   diag.TextXAlignment = Enum.TextXAlignment.Left
   diag.Parent = f
@@ -567,10 +816,15 @@ local function buildUi()
       S.lookBtn.Text = S.look and "LOOK: ON" or "LOOK: OFF"
       S.lookBtn.BackgroundColor3 = S.look and COL_ON or COL_OFF
     end
+    if S.modeBtn then
+      S.modeBtn.Text = "MODE: " .. S.mode .. (S.autoSwitched and " (->CTRL)" or "")
+      S.modeBtn.BackgroundColor3 = (S.mode == "CTRL3D" or S.autoSwitched) and COL_WARN or COL_OFF
+    end
     if S.spdLabel then S.spdLabel.Text = string.format("SPD %d", math.floor(S.speed + 0.5)) end
     if S.smLabel then S.smLabel.Text = string.format("SM %d", math.floor(S.smooth + 0.5)) end
   end
   refreshUi()
+  S.lastUi = 0
   pushUi(os.clock())
 end
 
@@ -628,4 +882,4 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v3 loaded: press F (or tap FLY) to fly"
+return "Illegal Fly v4 loaded: press F (or tap FLY) to fly"
