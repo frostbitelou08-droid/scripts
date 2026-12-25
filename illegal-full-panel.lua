@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "21"
+versionBox.Text = "22"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -873,6 +873,7 @@ local function tryShot(goal, directShot, useLob, useCurve)
 	shotFinalizing = false
 	shotIsLob = useLob == true
 	shotIsCurve = useCurve == true
+	if type(env.GoalSnipe) == "table" then env.GoalSnipe.chaos = not useCurve end
 	shotPhase = directShot and "charge" or "flick"
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
@@ -973,12 +974,7 @@ local function tryShot(goal, directShot, useLob, useCurve)
 		shotFinalizing = true
 		shotPhase = "snap"
 		shotSnapUntil = os.clock() + 0.4
-		local root = character:FindFirstChild("HumanoidRootPart")
-		local target = shotAimTarget or opposingGoal(character, true)
-		if root and target then
-			local facing = Vector3.new(target.X, root.Position.Y, target.Z)
-			if (facing - root.Position).Magnitude > 0.1 then root.CFrame = CFrame.lookAt(root.Position, facing) end
-		end
+		-- The ballistic helper controls the shot aim and final camera snap.
 		-- Hold the goal-facing view through the final part of the charge.
 		task.wait(snapLead)
 		if not valid() then return end
@@ -994,27 +990,15 @@ end
 
 local cameraBindName = "IllegalPanelShotCamera"
 RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 2, function()
-	if not alive or not playing or not chargingShot or (shotPhase ~= "charge" and shotPhase ~= "snap") then return end
-	local camera, target = workspace.CurrentCamera, shotAimTarget
-	if not camera or not target then return end
-	local eye = camera.CFrame.Position
-	if (target - eye).Magnitude < 0.1 then return end
-	local aim = CFrame.lookAt(eye, target)
-	if shotPhase == "charge" and shotIsCurve and curveHeld and os.clock() < curveSweepUntil then
-		local moved = false
-		if type(mousemoverel) == "function" then moved = pcall(mousemoverel, curveDirection * 4, 0) end
-		if not moved and vimOk and vim then
-			pcall(function()
-				local pos = UIS:GetMouseLocation()
-				vim:SendMouseMoveEvent(pos.X + curveDirection * 4, pos.Y, game)
-			end)
-		end
-	end
-	if shotPhase == "charge" and not shotIsLob and not shotIsCurve then
-		local t = math.clamp((os.clock() - shotStarted) / 0.35, 0, 1)
-		camera.CFrame = aim * CFrame.Angles(0, t * math.pi * 4, math.sin(t * math.pi * 4) * 0.35)
-	else
-		camera.CFrame = aim
+	if not alive or not playing or not chargingShot or shotPhase ~= "charge"
+		or not shotIsCurve or not curveHeld or os.clock() >= curveSweepUntil then return end
+	local moved = false
+	if type(mousemoverel) == "function" then moved = pcall(mousemoverel, curveDirection * 4, 0) end
+	if not moved and vimOk and vim then
+		pcall(function()
+			local pos = UIS:GetMouseLocation()
+			vim:SendMouseMoveEvent(pos.X + curveDirection * 4, pos.Y, game)
+		end)
 	end
 end)
 
@@ -1162,7 +1146,7 @@ local function playTick()
 		local vacantGoal = verifiedGoalkeeperState and not keeperRootPart and not opposingNearGoal and not uncertainTeamNearGoal
 		local urgentLob = missedDive or vacantGoal
 		local shotTarget, shotClearance, cornerScore = nil, -math.huge, -math.huge
-		if goalFrame and goalSize and goodAngle and goalVector.Magnitude <= 65 and (urgentLob or (goalVector.Magnitude >= 30 and not keeperClose)) then
+		if goalFrame and goalSize and goodAngle and goalVector.Magnitude <= 65 and (urgentLob or (goalVector.Magnitude >= 15 and not keeperClose)) then
 			for _, corner in ipairs({{-1,1},{1,1},{-1,-1},{1,-1}}) do
 				local point = (goalFrame * CFrame.new(goalSize.X * 0.20 * corner[1], goalSize.Y * 0.14 * corner[2], 0)).Position
 				local lane = flat(point - root.Position)
@@ -1186,7 +1170,7 @@ local function playTick()
 		end
 		local useLob = false
 		local keeperAway = keeperRootPart and flat(keeperRootPart.Position - goal).Magnitude > 32
-		local openGoal = shotTarget and (keeperAway or vacantGoal) and not opposingNearGoal and not uncertainTeamNearGoal and shotClearance >= 7
+		local openGoal = shotTarget and not opposingNearGoal and not uncertainTeamNearGoal and shotClearance >= 5
 		local useCurve = shotTarget and (urgentLob or openGoal)
 		local nearestDefender = math.huge
 		local flickThreat = false
@@ -1206,7 +1190,7 @@ local function playTick()
 		local heldFor = possessionSince > 0 and os.clock() - possessionSince or 0
 		local pressured = nearestDefender < 25
 		local requiredClearance = (pressured or heldFor > 2.5) and 4 or 6
-		local readyToShoot = urgentLob or (heldFor >= (pressured and 0.35 or 0.9) and goodAngle and shotClearance >= requiredClearance)
+		local readyToShoot = urgentLob or openGoal or (heldFor >= (pressured and 0.35 or 0.9) and goodAngle and shotClearance >= requiredClearance)
 		local flickSafe = shotTarget and not keeperDiving and not keeperClose and not flickThreat
 			and goalVector.Magnitude >= 48 and shotClearance >= requiredClearance
 		if not makeWay and not sideEscapeTarget and shotTarget and readyToShoot and (directShot or flickSafe) and not chargingShot then
@@ -1708,16 +1692,11 @@ keyConnection = UIS.InputBegan:Connect(function(input, processed)
 end)
 
 local ballisticOk = pcall(function()
-	local source = game:HttpGet("https://raw.githubusercontent.com/frostbitelou08-droid/scripts/3772f75ac14864a9bf7574552abb7881060036be/ballistic-fixed.lua")
-	local findText = "local p = pointOn(g, spotSide(g))"
-	local at = source:find(findText, 1, true)
-	if at then
-		source = source:sub(1, at - 1) .. "local p = getgenv().FrostShotTarget or pointOn(g, spotSide(g))" .. source:sub(at + #findText)
-	end
+	local source = game:HttpGet("https://raw.githubusercontent.com/frostbitelou08-droid/scripts/main/ballistic-fixed.lua")
 	local chunk = assert(loadstring(source))
 	chunk()
 	ballisticInstance = env.GoalSnipe
-	if ballisticInstance then ballisticInstance.chaos = false; ballisticInstance.spot = 4 end
+	if ballisticInstance then ballisticInstance.chaos = true; ballisticInstance.spot = 1 end
 end)
 startAutoplay()
 if not ballisticOk or not ballisticInstance then playButton.Text = "Auto: ballistic load failed" end
