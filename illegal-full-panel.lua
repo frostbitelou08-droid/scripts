@@ -184,7 +184,7 @@ local function dodgeTick()
 				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
 				-- If the start event was missed, allow a nearby released kick.
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
-				danger = fresh and charged and distance <= 8 and facing >= 0.55
+				danger = fresh and charged and distance <= 7 and facing >= 0.55
 			elseif attack.kind == "slide" and distance <= 9 and facing >= 0.6 then
 				local age = math.max(0, now - attack.started)
 				local constants = slide.Constants
@@ -324,11 +324,11 @@ local function opposingGoal(character, lowAim)
 	local goal = side and side:FindFirstChild("Goal")
 	if not goal then return nil end
 	if goal:IsA("BasePart") then
-		return lowAim and (goal.CFrame * CFrame.new(0, -goal.Size.Y * 0.22, 0)).Position or goal.Position
+		return lowAim and (goal.CFrame * CFrame.new(0, -goal.Size.Y * 0.22, 0)).Position or goal.Position, goal.CFrame, goal.Size
 	end
 	if goal:IsA("Model") then
 		local cf, size = goal:GetBoundingBox()
-		return lowAim and (cf * CFrame.new(0, -size.Y * 0.22, 0)).Position or cf.Position
+		return lowAim and (cf * CFrame.new(0, -size.Y * 0.22, 0)).Position or cf.Position, cf, size
 	end
 	return nil
 end
@@ -573,7 +573,7 @@ local function playTick()
 		stopMoving()
 		return
 	end
-	local goal = opposingGoal(character)
+	local goal, goalFrame, goalSize = opposingGoal(character)
 	if not goal then stopMoving(); playButton.Text = "Auto: waiting for team"; return end
 	local owner, ball, known = ballInfo()
 	if not known then stopMoving(); playButton.Text = "Auto: waiting for ball"; return end
@@ -597,8 +597,16 @@ local function playTick()
 	local target, mode
 	if carrying then
 		target, mode = goal, "CARRY"
-		if goalVector.Magnitude <= 45 and not chargingShot then
+		local goodAngle = true
+		if goalFrame and goalSize then
+			local localPos = goalFrame:PointToObjectSpace(root.Position)
+			local sideLimit = math.max(2, goalSize.X * 0.5 - 1) + math.max(0, math.abs(localPos.Z) - 8) * 0.4
+			goodAngle = math.abs(localPos.X) <= sideLimit and math.abs(localPos.Z) >= 2
+		end
+		if goalVector.Magnitude <= 45 and goodAngle and not chargingShot then
 			if not tryShot(goal) then mode = "NO SHOT CONTROL" end
+		elseif not goodAngle then
+			mode = "FIND ANGLE"
 		end
 	elseif teammateHas then
 		local toGoal = flat(goal - ball)
@@ -775,7 +783,7 @@ local function playTick()
 		return
 	end
 	local delta = flat(target - root.Position)
-	local stopDistance = teammateHas and 4 or (carrying and 8 or ((shotHeld and enemyHas) and 1.2 or 3))
+	local stopDistance = teammateHas and 4 or (carrying and 2 or ((shotHeld and enemyHas) and 1.2 or 3))
 	if delta.Magnitude <= stopDistance then stopMoving(); return end
 
 	-- Feint briefly, then cut away when carrying near a defender.
@@ -813,6 +821,24 @@ local function playTick()
 		elseif age < 0.60 then feint = -feintSide * 1.1 end
 	end
 	local bestDirection, bestScore = desired, -math.huge
+	local wallParams, wallNearby
+	if carrying then
+		wallParams = RaycastParams.new()
+		wallParams.FilterType = Enum.RaycastFilterType.Exclude
+		local ignored = {character}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p.Character and p.Character ~= character then table.insert(ignored, p.Character) end
+		end
+		wallParams.FilterDescendantsInstances = ignored
+		for _, turn in ipairs({0, 1.0, -1.0}) do
+			local direction = CFrame.Angles(0, turn, 0):VectorToWorldSpace(desired)
+			local hit = workspace:Raycast(root.Position, direction * 6, wallParams)
+			if hit and hit.Instance:IsA("BasePart") and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
+				wallNearby = true
+				break
+			end
+		end
+	end
 	local weave = 0
 	if carrying and not passive and delta.Magnitude > 18 then
 		weave = math.sin(now * 3.2) >= 0 and 0.22 or -0.22
@@ -821,6 +847,12 @@ local function playTick()
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * (passive and 1.5 or 5)
+		if wallNearby then
+			local hit = workspace:Raycast(root.Position, candidate * 7, wallParams)
+			if hit and hit.Instance:IsA("BasePart") and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
+				score -= 30 * (1 - math.clamp(hit.Distance / 7, 0, 1))
+			end
+		end
 		if carrying then
 			score += feint * angle * 4
 			if weave ~= 0 then score -= math.abs(angle - weave) * 1.1 end
