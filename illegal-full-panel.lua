@@ -70,6 +70,7 @@ local playing = false
 local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
 local attackEvents, attacks = {}, {}
 local lastDodge = 0
+local prepareForSlideDodge
 
 local function getModule(path)
 	local node = RS
@@ -213,7 +214,7 @@ local function dodgeTick()
 				if not attack.direction and attackerVelocity.Magnitude >= 4 then direction = attackerVelocity.Unit end
 				local relative = attackerVelocity - flat(root.AssemblyLinearVelocity)
 				if relative.Magnitude > 1 then
-					local timeToClosest = math.clamp(offset:Dot(relative) / relative:Dot(relative), 0, 0.32)
+					local timeToClosest = math.clamp(offset:Dot(relative) / relative:Dot(relative), 0, 0.42)
 					if timeToClosest > 0 and (offset - relative * timeToClosest).Magnitude <= 5 then danger = true end
 				end
 				local constants = slide.Constants
@@ -222,7 +223,7 @@ local function dodgeTick()
 					local span = constants.HitboxSeconds
 					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
 						local beginAt = math.max(age, first)
-						local endAt = math.min(first + span, age + 0.32)
+						local endAt = math.min(first + span, age + 0.42)
 						local box = hitboxes and hitboxes.SlideTackle
 						local radius = 4.5
 						if type(box) == "table" and typeof(box.Size) == "Vector3" then
@@ -245,6 +246,7 @@ local function dodgeTick()
 				end
 			end
 			if danger and not attack.fired then
+				if attack.kind == "slide" and prepareForSlideDodge then prepareForSlideDodge() end
 				local ok, available = pcall(controls.IsAvailable, "Dribble")
 				if ok and available then
 					local made, input = pcall(controls.CreateInput, "Dribble")
@@ -455,6 +457,14 @@ local function releaseTackle()
 	end
 	tackleHeld, tackleMethod = false, nil
 end
+prepareForSlideDodge = function()
+	if chargingShot then
+		shotToken += 1
+		finishShotVisual()
+		nextShot = os.clock() + 0.7
+	end
+	if tackleHeld then releaseTackle() end
+end
 local function opponentDodging(other)
 	local character = other and other.Character
 	if not character then return false end
@@ -525,7 +535,11 @@ local function tryDefensiveKick()
 end
 
 local function tryShot(goal)
-	if chargingShot or shotHeld or os.clock() < nextShot then return false end
+	if chargingShot or shotHeld or os.clock() < nextShot or os.clock() - lastDodge < 0.6 then return false end
+	if dodge and type(dodge.IsDribbling) == "function" then
+		local ok, active = pcall(dodge.IsDribbling)
+		if ok and active then return false end
+	end
 	local pressed = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 		pressed = pcall(keypress, 0x4F)
