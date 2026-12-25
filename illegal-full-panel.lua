@@ -1,0 +1,608 @@
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RS = game:GetService("ReplicatedStorage")
+local player = Players.LocalPlayer
+local env = getgenv and getgenv() or _G
+if type(env.IllegalPanelStop) == "function" then pcall(env.IllegalPanelStop) end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "IllegalStaminaPanel"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.fromOffset(220, 234)
+panel.Position = UDim2.fromOffset(20, 160)
+panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
+panel.Parent = gui
+Instance.new("UICorner", panel)
+
+local function makeButton(text, y)
+	local button = Instance.new("TextButton")
+	button.Size = UDim2.new(1, -16, 0, 46)
+	button.Position = UDim2.fromOffset(8, y)
+	button.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
+	button.TextColor3 = Color3.new(1, 1, 1)
+	button.TextSize = 16
+	button.Text = text
+	button.Parent = panel
+	Instance.new("UICorner", button)
+	return button
+end
+
+local staminaButton = makeButton("Stamina: OFF", 8)
+local dodgeButton = makeButton("Auto Dodge: OFF", 60)
+local playButton = makeButton("Auto Play: OFF", 112)
+local stopButton = makeButton("UNEXECUTE [H]", 164)
+local keyConnection
+local alive, enabled, sprint = true, false, nil
+local sourceName = "FrostPanel_Stamina"
+
+local function getSprint()
+	local client = RS:FindFirstChild("Client")
+	local gameplay = client and client:FindFirstChild("Gameplay")
+	local plr = gameplay and gameplay:FindFirstChild("Player")
+	local module = plr and plr:FindFirstChild("Sprint")
+	if not module or not module:IsA("ModuleScript") then return nil end
+	local ok, result = pcall(require, module)
+	if ok and type(result) == "table" and type(result.SetUnlimitedStamina) == "function" then
+		return result
+	end
+	return nil
+end
+
+local function setStamina(on)
+	if not sprint then sprint = getSprint() end
+	if not sprint then return false end
+	local ok, result = pcall(sprint.SetUnlimitedStamina, sourceName, on)
+	return ok and result ~= false
+end
+
+-- Close-range opponent attack detection, based on the game's replicated Ball events.
+local RunService = game:GetService("RunService")
+local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = false, nil, nil, nil, nil, nil, nil
+local attackEvents, attacks = {}, {}
+local lastDodge = 0
+
+local function getModule(path)
+	local node = RS
+	for part in string.gmatch(path, "[^.]+") do
+		node = node and node:FindFirstChild(part)
+	end
+	if not node or not node:IsA("ModuleScript") then return nil end
+	local ok, result = pcall(require, node)
+	return ok and type(result) == "table" and result or nil
+end
+
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function isOpponent(other)
+	if not other or other == player then return false end
+	if teams and type(teams.GetActorTeamName) == "function" then
+		local ok1, mine = pcall(teams.GetActorTeamName, player)
+		local ok2, theirs = pcall(teams.GetActorTeamName, other)
+		if ok1 and ok2 and mine and theirs then return mine ~= theirs end
+	end
+	if player.Team and other.Team then return player.Team ~= other.Team end
+	return false -- Do not trigger when teams cannot be identified.
+end
+
+local function connectAttacks()
+	local remotes = RS:FindFirstChild("Remotes")
+	local folder = remotes and remotes:FindFirstChild("Ball")
+	if not folder then return false end
+	for _, remote in ipairs(folder:GetChildren()) do
+		if remote.Name ~= "State" and (remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent")) then
+			local connection = remote.OnClientEvent:Connect(function(kind, userId, ...)
+				if not dodgeEnabled or type(userId) ~= "number" then return end
+				local other = Players:GetPlayerByUserId(userId)
+				if not isOpponent(other) then return end
+				if kind == "KickChargeCanceled" then
+					attacks[other] = nil
+					return
+				end
+				if kind ~= "TackleStarted" and kind ~= "KickChargeStarted"
+					and kind ~= "KickChargeUpdated" and kind ~= "KickReleased" then return end
+				local now = workspace:GetServerTimeNow()
+				local entry = attacks[other] or {}
+				if kind == "TackleStarted" or kind == "KickChargeStarted" then entry = {} end
+				entry.kind = kind == "TackleStarted" and "slide" or "kick"
+				entry.seen = now
+				entry.started = entry.started or now
+				if kind == "KickChargeStarted" then entry.chargeStarted = now end
+				if kind == "KickChargeUpdated" and not entry.chargeStarted then entry.chargeStarted = now end
+				if kind == "KickReleased" then
+					entry.releasedAt = now
+					entry.chargeDuration = entry.chargeStarted and (now - entry.chargeStarted) or nil
+				end
+				if kind == "TackleStarted" then entry.direction = nil end
+				for i = 1, select("#", ...) do
+					local value = select(i, ...)
+					if typeof(value) == "Vector3" and value.Magnitude > 0.95 and value.Magnitude < 1.05 then
+						local direction = flat(value)
+						if direction.Magnitude > 0.01 then entry.direction = direction.Unit end
+					elseif kind == "TackleStarted" and type(value) == "number" and math.abs(value - now) < 3 then
+						entry.started = value
+					end
+				end
+				attacks[other] = entry
+			end)
+			table.insert(attackEvents, connection)
+		end
+	end
+	return #attackEvents > 0
+end
+
+local function getDodgeModules()
+	dodge = dodge or getModule("Client.Gameplay.Actions.Dodge")
+	controls = controls or getModule("Modules.Gameplay.Controls")
+	slide = slide or getModule("Modules.Actions.SlideTackle")
+	teams = teams or getModule("Client.Gameplay.ActorTeams")
+	hitboxes = hitboxes or getModule("Modules.Gameplay.HitboxSettings")
+	if not (dodge and controls and slide and teams) then return false end
+	if type(dodge.HandleInputBegan) ~= "function" or type(controls.CreateInput) ~= "function"
+		or type(controls.IsAvailable) ~= "function" then return false end
+	if #attackEvents == 0 and not connectAttacks() then return false end
+	return true
+end
+
+local function dodgeTick()
+	if not dodgeEnabled or os.clock() - lastDodge < 0.4 then return end
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid or humanoid.Health <= 0 then return end
+	if type(dodge.IsDribbling) == "function" then
+		local ok, active = pcall(dodge.IsDribbling)
+		if ok and active then return end
+	end
+	local now = workspace:GetServerTimeNow()
+	-- Read the game's slide state even if the start event was missed.
+	local constants = slide.Constants
+	if type(slide.GetSlidingUntil) == "function" and type(constants) == "table"
+		and type(constants.TotalMotionSeconds) == "number" then
+		for _, other in ipairs(Players:GetPlayers()) do
+			local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 12 then
+				local ok, untilTime = pcall(slide.GetSlidingUntil, other.Character)
+				if ok and type(untilTime) == "number" then
+					local age = now - (untilTime - constants.TotalMotionSeconds)
+					if age >= -0.06 and age <= constants.TotalMotionSeconds + 0.06 then
+						local previous = attacks[other]
+						local started = untilTime - constants.TotalMotionSeconds
+						if not previous or previous.kind ~= "slide" or math.abs(previous.started - started) > 0.15 then
+							previous = { kind = "slide", started = started }
+							attacks[other] = previous
+						end
+						previous.seen = now
+					end
+				end
+			end
+		end
+	end
+	for other, attack in pairs(attacks) do
+		local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+		if not otherRoot or not isOpponent(other) or now - attack.seen > 1.0 then
+			attacks[other] = nil
+		else
+			local offset = flat(root.Position - otherRoot.Position)
+			local distance = offset.Magnitude
+			local direction = attack.direction or flat(otherRoot.CFrame.LookVector)
+			if direction.Magnitude > 0.01 then direction = direction.Unit end
+			local facing = distance > 0.01 and direction:Dot(offset.Unit) or 1
+			local danger = false
+			if attack.kind == "kick" then
+				-- Ignore short taps; time charge from the first observed charge event.
+				local charge = attack.chargeDuration or (attack.chargeStarted and now - attack.chargeStarted)
+				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
+				-- If the start event was missed, allow a nearby released kick.
+				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
+				danger = fresh and charged and distance <= 8 and facing >= 0.55
+			elseif attack.kind == "slide" and distance <= 12 and facing >= 0.4 then
+				local age = math.max(0, now - attack.started)
+				local constants = slide.Constants
+				if type(constants) == "table" and type(slide.GetTravel) == "function" then
+					local first = constants.HitboxDelaySeconds
+					local span = constants.HitboxSeconds
+					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
+						local beginAt = math.max(age, first)
+						local endAt = math.min(first + span, age + 0.25)
+						local box = hitboxes and hitboxes.SlideTackle
+						local radius = 4.5
+						if type(box) == "table" and typeof(box.Size) == "Vector3" then
+							radius = math.clamp(math.max(box.Size.X, box.Size.Z) * 0.5 + 0.7, 3, 5.5)
+						end
+						local okCurrent, currentTravel = pcall(slide.GetTravel, age)
+						if okCurrent and type(currentTravel) == "number" and endAt >= beginAt then
+							for i = 0, 6 do
+								local moment = beginAt + (endAt - beginAt) * i / 6
+								local okFuture, futureTravel = pcall(slide.GetTravel, moment)
+								if okFuture and type(futureTravel) == "number" then
+									local advance = math.max(0, futureTravel - currentTravel)
+									local theirs = flat(otherRoot.Position) + direction * advance
+									local mine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (moment - age)
+									if (mine - theirs).Magnitude <= radius then danger = true; break end
+								end
+							end
+						end
+					end
+				end
+			end
+			if danger and not attack.fired then
+				local ok, available = pcall(controls.IsAvailable, "Dribble")
+				if ok and available then
+					local made, input = pcall(controls.CreateInput, "Dribble")
+					if made and input then
+						if type(input) == "table" and input.UserInputState == nil then
+							pcall(function() input.UserInputState = Enum.UserInputState.Begin end)
+						end
+						local fired = pcall(dodge.HandleInputBegan, input, false)
+						if fired then
+							lastDodge = os.clock()
+							attack.fired = true
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+-- Simple field movement. Only target the opposing goal when team identity is known.
+local playing, controllers, moveChar = false, nil, nil
+local lastMove = 0
+
+local ownedMove
+local function stopMoving()
+	if moveChar and ownedMove and controllers and type(controllers.GetMoveCommand) == "function" then
+		local ok, current = pcall(controllers.GetMoveCommand, moveChar)
+		if ok and typeof(current) == "Vector3" and (current - ownedMove).Magnitude < 0.05 then
+			pcall(controllers.SetMoveCommand, moveChar, Vector3.zero)
+		end
+	end
+	moveChar, ownedMove = nil, nil
+end
+
+local function teamName(character)
+	if teams and type(teams.GetCharacterTeamName) == "function" then
+		local ok, name = pcall(teams.GetCharacterTeamName, character)
+		if ok and type(name) == "string" then
+			local low = name:lower():gsub("%s+", "")
+			if low == "team1" then return "Team1" end
+			if low == "team2" then return "Team2" end
+		end
+	end
+	if teams and type(teams.GetActorTeamName) == "function" then
+		local ok, name = pcall(teams.GetActorTeamName, player)
+		if ok and type(name) == "string" then
+			local low = name:lower():gsub("%s+", "")
+			if low == "team1" then return "Team1" end
+			if low == "team2" then return "Team2" end
+		end
+	end
+	return nil
+end
+
+local function opposingGoal(character)
+	local mine = teamName(character)
+	if not mine then return nil end
+	local map = workspace:FindFirstChild("Map")
+	local data = map and map:FindFirstChild("Data")
+	local side = data and data:FindFirstChild(mine == "Team1" and "Team2" or "Team1")
+	local goal = side and side:FindFirstChild("Goal")
+	if not goal then return nil end
+	if goal:IsA("BasePart") then return goal.Position end
+	if goal:IsA("Model") then
+		local cf = goal:GetBoundingBox()
+		return cf.Position
+	end
+	return nil
+end
+
+-- Use game state for possession. Inputs are attempted only when exposed by the game.
+local renderer, shootClient, tackleInput
+local lastTackle, nextShot, shotToken = 0, 0, 0
+local chargingShot, shotInput, shotCameraFov = false, nil, nil
+local cameraConnection
+
+local function finishShotVisual()
+	chargingShot = false
+	local cam = workspace.CurrentCamera
+	if cam and shotCameraFov then cam.FieldOfView = shotCameraFov end
+	shotCameraFov = nil
+end
+
+local function ballInfo()
+	if not renderer then renderer = getModule("Client.Gameplay.Ball.Renderer") end
+	if not renderer or type(renderer.GetOwnedUserId) ~= "function" then return nil, nil, false end
+	local ok, owner = pcall(renderer.GetOwnedUserId)
+	if not ok then return nil, nil, false end
+	local position
+	if owner then
+		local holder = Players:GetPlayerByUserId(owner)
+		local holderRoot = holder and holder.Character and holder.Character:FindFirstChild("HumanoidRootPart")
+		if holderRoot then position = holderRoot.Position end
+	end
+	if not position and type(renderer.GetAuthoritativeMovementState) == "function" then
+		local success, state = pcall(renderer.GetAuthoritativeMovementState)
+		if success and type(state) == "table" and typeof(state.Position) == "Vector3" then
+			position = state.Position
+		end
+	end
+	return owner, position, position ~= nil
+end
+
+local function makeInput(action)
+	if not controls or type(controls.CreateInput) ~= "function" then return nil end
+	if type(controls.IsAvailable) == "function" then
+		local ok, available = pcall(controls.IsAvailable, action)
+		if not ok or not available then return nil end
+	end
+	local ok, input = pcall(controls.CreateInput, action)
+	if ok and input then return input end
+	return nil
+end
+
+local function fireDodge()
+	if not dodge or type(dodge.HandleInputBegan) ~= "function" or os.clock() - lastDodge < 0.4 then return end
+	local input = makeInput("Dribble")
+	if not input then return end
+	if type(input) == "table" and input.UserInputState == nil then
+		pcall(function() input.UserInputState = Enum.UserInputState.Begin end)
+	end
+	local ok = pcall(dodge.HandleInputBegan, input, false)
+	if ok then lastDodge = os.clock() end
+end
+
+local function tryTackle()
+	if not tackleInput then tackleInput = getModule("Client.Gameplay.Actions.SlideTackleInput") end
+	if not tackleInput or type(tackleInput.HandleInputBegan) ~= "function" then return false end
+	if os.clock() - lastTackle < 1 then return false end
+	local input = makeInput("SlideTackle")
+	if not input then return false end
+	if type(input) == "table" and input.UserInputState == nil then
+		pcall(function() input.UserInputState = Enum.UserInputState.Begin end)
+	end
+	local ok = pcall(tackleInput.HandleInputBegan, input, false)
+	if ok then lastTackle = os.clock() end
+	return ok
+end
+
+local function tryShot(goal)
+	if chargingShot or os.clock() < nextShot then return false end
+	if not shootClient then shootClient = getModule("Client.Gameplay.Actions.Shoot") end
+	if not shootClient or type(shootClient.HandleInputBegan) ~= "function"
+		or type(shootClient.HandleInputEnded) ~= "function" then return false end
+	local input = makeInput("Shoot")
+	if not input then return false end
+	if type(input) == "table" then pcall(function() input.UserInputState = Enum.UserInputState.Begin end) end
+	local ok, result = pcall(shootClient.HandleInputBegan, input, false)
+	if not ok or result == false then return false end
+	shotToken += 1
+	local token = shotToken
+	shotInput = input
+	chargingShot = true
+	local cam = workspace.CurrentCamera
+	if cam then shotCameraFov = cam.FieldOfView end
+	task.delay(0.65, function()
+		if not alive or not playing or token ~= shotToken or not chargingShot then return end
+		local character = player.Character
+		local currentGoal = character and opposingGoal(character) or goal
+		local currentCam = workspace.CurrentCamera
+		if currentGoal and currentCam then
+			local eye = currentCam.CFrame.Position
+			if (currentGoal - eye).Magnitude > 0.1 then
+				currentCam.CFrame = CFrame.lookAt(eye, currentGoal)
+			end
+		end
+		if type(shotInput) == "table" then pcall(function() shotInput.UserInputState = Enum.UserInputState.End end) end
+		pcall(shootClient.HandleInputEnded, shotInput, false)
+		shotInput = nil
+		nextShot = os.clock() + 1.5
+		finishShotVisual()
+	end)
+	return true
+end
+
+cameraConnection = RunService.RenderStepped:Connect(function()
+	if not alive or not playing or not chargingShot then return end
+	local cam, char = workspace.CurrentCamera, player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not cam or not root then return end
+	local t = os.clock()
+	local eye = root.Position + Vector3.new(math.cos(t * 21) * 8, 4 + math.sin(t * 17) * 4, math.sin(t * 21) * 8)
+	local dir = Vector3.new(math.noise(t * 25, 1), math.noise(t * 27, 2), math.noise(t * 23, 3))
+	if dir.Magnitude > 0.01 then
+		cam.CFrame = CFrame.lookAt(eye, eye + dir.Unit * 30) * CFrame.Angles(0, 0, t * 25)
+	end
+end)
+
+local function playTick()
+	if not playing or os.clock() - lastMove < 0.05 then return end
+	lastMove = os.clock()
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid or humanoid.Health <= 0 then stopMoving(); return end
+	if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A)
+		or UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.D) then
+		stopMoving()
+		return
+	end
+	local goal = opposingGoal(character)
+	if not goal then stopMoving(); playButton.Text = "Auto: waiting for team"; return end
+	local owner, ball, known = ballInfo()
+	if not known then stopMoving(); playButton.Text = "Auto: waiting for ball"; return end
+	local holder = owner and Players:GetPlayerByUserId(owner)
+	local carrying = owner == player.UserId
+	local enemyHas = holder and isOpponent(holder)
+	local teammateHas = false
+	if holder and holder ~= player and teams and type(teams.GetActorTeamName) == "function" then
+		local okMine, mine = pcall(teams.GetActorTeamName, player)
+		local okOther, theirs = pcall(teams.GetActorTeamName, holder)
+		teammateHas = okMine and okOther and mine ~= nil and mine == theirs
+	elseif holder and holder ~= player and player.Team and holder.Team then
+		teammateHas = player.Team == holder.Team
+	end
+	if holder and holder ~= player and not enemyHas and not teammateHas then
+		stopMoving(); playButton.Text = "Auto: unknown ball owner"; return
+	end
+	local goalVector = flat(goal - root.Position)
+	local forward = goalVector.Magnitude > 0.01 and goalVector.Unit or Vector3.new(0, 0, -1)
+	local target, mode
+	if carrying then
+		target, mode = goal, "CARRY"
+		if goalVector.Magnitude <= 35 and not chargingShot then
+			if not tryShot(goal) then mode = "NO SHOT CONTROL" end
+		end
+	elseif teammateHas then
+		local toGoal = flat(goal - ball)
+		local attackDir = toGoal.Magnitude > 0.01 and toGoal.Unit or forward
+		local lateral = Vector3.new(-attackDir.Z, 0, attackDir.X)
+		local left, right = ball + attackDir * 10 + lateral * 12, ball + attackDir * 10 - lateral * 12
+		local leftScore, rightScore = math.huge, math.huge
+		for _, other in ipairs(Players:GetPlayers()) do
+			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if r and isOpponent(other) then
+				leftScore = math.min(leftScore, flat(r.Position - left).Magnitude)
+				rightScore = math.min(rightScore, flat(r.Position - right).Magnitude)
+			end
+		end
+		target, mode = leftScore >= rightScore and left or right, "OPEN"
+	else
+		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
+		if enemyHas and flat(ball - root.Position).Magnitude <= 7 then
+			if not tryTackle() then mode = "DEFEND: NO TACKLE" end
+		end
+	end
+	playButton.Text = "Auto: " .. mode
+	if chargingShot then stopMoving(); return end
+	local delta = flat(target - root.Position)
+	local stopDistance = teammateHas and 4 or (carrying and 8 or 3)
+	if delta.Magnitude <= stopDistance then stopMoving(); return end
+
+	-- Score several routes and choose one with space around opponents.
+	local desired = delta.Unit
+	local bestDirection, bestScore = desired, -math.huge
+	for _, angle in ipairs({0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35}) do
+		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
+		local sample = root.Position + candidate * 8
+		local score = candidate:Dot(desired) * 6
+		for _, other in ipairs(Players:GetPlayers()) do
+			if isOpponent(other) and not (enemyHas and other == holder) then
+				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+				if r then
+					local gap = flat(sample - r.Position).Magnitude
+					if gap < 12 then score -= (12 - gap) * 1.2 end
+				end
+			end
+		end
+		if score > bestScore then bestScore, bestDirection = score, candidate end
+	end
+	if moveChar and moveChar ~= character then stopMoving() end
+	local ok = pcall(controllers.SetMoveCommand, character, bestDirection)
+	if ok then moveChar, ownedMove = character, bestDirection end
+	if carrying then
+		for _, other in ipairs(Players:GetPlayers()) do
+			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if r and isOpponent(other) and flat(r.Position - root.Position).Magnitude <= 6 then
+				if not dodge or not controls then getDodgeModules() end
+				if dodge and controls then fireDodge() end
+				break
+			end
+		end
+	end
+end
+
+playButton.Activated:Connect(function()
+	if playing then
+		playing = false
+		shotToken += 1
+		finishShotVisual()
+		stopMoving()
+		playButton.Text = "Auto Play: OFF"
+		return
+	end
+	controllers = controllers or getModule("Modules.Characters.CharacterControllers")
+	teams = teams or getModule("Client.Gameplay.ActorTeams")
+	controls = controls or getModule("Modules.Gameplay.Controls")
+	if not controllers or type(controllers.SetMoveCommand) ~= "function" or not teams then
+		playButton.Text = "Auto Play: unavailable"
+		return
+	end
+	playing = true
+	playButton.Text = "Auto Play: ON"
+end)
+
+dodgeButton.Activated:Connect(function()
+	if dodgeEnabled then
+		dodgeEnabled = false
+		table.clear(attacks)
+		dodgeButton.Text = "Auto Dodge: OFF"
+	elseif getDodgeModules() then
+		dodgeEnabled = true
+		dodgeButton.Text = "Auto Dodge: ON"
+	else
+		dodgeButton.Text = "Auto Dodge: unavailable"
+	end
+end)
+attackConnection = RunService.Heartbeat:Connect(function()
+	if alive and dodgeEnabled then pcall(dodgeTick) end
+	if alive and playing then pcall(playTick) end
+end)
+
+local function stop()
+	if not alive then return end
+	alive = false
+	enabled = false
+	dodgeEnabled = false
+	playing = false
+	shotToken += 1
+	finishShotVisual()
+	stopMoving()
+	if cameraConnection then cameraConnection:Disconnect() end
+	if attackConnection then attackConnection:Disconnect() end
+	for _, connection in ipairs(attackEvents) do connection:Disconnect() end
+	table.clear(attacks)
+	if sprint then pcall(sprint.SetUnlimitedStamina, sourceName, false) end
+	if keyConnection then keyConnection:Disconnect() end
+	if env.IllegalPanelStop == stop then env.IllegalPanelStop = nil end
+	gui:Destroy()
+end
+env.IllegalPanelStop = stop
+
+staminaButton.Activated:Connect(function()
+	if enabled then
+		enabled = false
+		setStamina(false)
+		staminaButton.Text = "Stamina: OFF"
+		return
+	end
+	if not setStamina(true) then
+		staminaButton.Text = "Sprint module unavailable"
+		return
+	end
+	enabled = true
+	staminaButton.Text = "Stamina: ON"
+end)
+
+stopButton.Activated:Connect(stop)
+keyConnection = UIS.InputBegan:Connect(function(input, processed)
+	if not processed and not UIS:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.H then
+		stop()
+	end
+end)
+
+task.spawn(function()
+	while alive do
+		if enabled then
+			if not setStamina(true) then
+				enabled = false
+				if alive then staminaButton.Text = "Stamina: unavailable" end
+			end
+		end
+		task.wait(1)
+	end
+end)
