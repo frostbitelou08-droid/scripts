@@ -172,7 +172,7 @@ local function dodgeTick()
 		and type(constants.TotalMotionSeconds) == "number" then
 		for _, other in ipairs(Players:GetPlayers()) do
 			local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 12 then
+			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 16 then
 				local ok, untilTime = pcall(slide.GetSlidingUntil, other.Character)
 				if ok and type(untilTime) == "number" then
 					local age = now - (untilTime - constants.TotalMotionSeconds)
@@ -207,15 +207,18 @@ local function dodgeTick()
 				-- If the start event was missed, allow a nearby released kick.
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
-			elseif attack.kind == "slide" and distance <= 12 and facing >= 0.4 then
+			elseif attack.kind == "slide" and distance <= 16 then
 				local age = math.max(0, now - attack.started)
+				local closing = flat(otherRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
+				local t = closing.Magnitude > 0.1 and math.clamp(offset:Dot(closing) / closing:Dot(closing), 0, 0.35) or 0
+				if (offset - closing * t).Magnitude <= 4.5 and (facing >= 0.2 or closing.Magnitude >= 4) then danger = true end
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
 					local first = constants.HitboxDelaySeconds
 					local span = constants.HitboxSeconds
 					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
 						local beginAt = math.max(age, first)
-						local endAt = math.min(first + span, age + 0.25)
+						local endAt = math.min(first + span, age + 0.35)
 						local box = hitboxes and hitboxes.SlideTackle
 						local radius = 4.5
 						if type(box) == "table" and typeof(box.Size) == "Vector3" then
@@ -401,18 +404,30 @@ local function fireDodge()
 	if ok then lastDodge = os.clock() end
 end
 
-local function tryTackle()
-	if not tackleInput then tackleInput = getModule("Client.Gameplay.Actions.SlideTackleInput") end
-	if not tackleInput or type(tackleInput.HandleInputBegan) ~= "function" then return false end
-	if os.clock() - lastTackle < 1 then return false end
-	local input = makeInput("SlideTackle")
-	if not input then return false end
-	if type(input) == "table" and input.UserInputState == nil then
-		pcall(function() input.UserInputState = Enum.UserInputState.Begin end)
+local tackleHeld, tackleMethod = false, nil
+local function releaseTackle()
+	if not tackleHeld then return end
+	if tackleMethod == "executor" then pcall(keyrelease, 0x45)
+	elseif tackleMethod == "virtual" and vimOk and vim then
+		pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
 	end
-	local ok = pcall(tackleInput.HandleInputBegan, input, false)
-	if ok then lastTackle = os.clock() end
-	return ok
+	tackleHeld, tackleMethod = false, nil
+end
+local function tryTackle()
+	if os.clock() - lastTackle < 1.2 then return true end
+	local ok = false
+	if type(keypress) == "function" and type(keyrelease) == "function" then
+		ok = pcall(keypress, 0x45)
+		if ok then tackleMethod = "executor" end
+	elseif vimOk and vim then
+		ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
+		if ok then tackleMethod = "virtual" end
+	end
+	if not ok then return false end
+	tackleHeld = true
+	lastTackle = os.clock()
+	task.delay(0.12, releaseTackle)
+	return true
 end
 
 local function tryShot(goal)
@@ -459,7 +474,7 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 1
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not cam or not root then return end
 	local now = os.clock()
-	if (chargingShot and now - shotStarted >= 0.40) or now < shotSnapUntil then
+	if (chargingShot and now - shotStarted >= 0.12) or now < shotSnapUntil then
 		local target = opposingGoal(char)
 		if target then
 			local eye = cam.CFrame.Position
@@ -508,7 +523,7 @@ local function playTick()
 	local target, mode
 	if carrying then
 		target, mode = goal, "CARRY"
-		if goalVector.Magnitude <= 55 and not chargingShot then
+		if goalVector.Magnitude <= 32 and not chargingShot then
 			if not tryShot(goal) then mode = "NO SHOT CONTROL" end
 		end
 	elseif teammateHas then
@@ -653,6 +668,7 @@ local function stop()
 	playing = false
 	shotToken += 1
 	finishShotVisual()
+	releaseTackle()
 	stopMoving()
 	RunService:UnbindFromRenderStep(cameraBindName)
 	if cameraConnection then cameraConnection:Disconnect() end
