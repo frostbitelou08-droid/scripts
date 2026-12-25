@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "22"
+versionBox.Text = "23"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -550,6 +550,7 @@ local renderer, shootClient, tackleInput
 local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
 local shotStarted, shotSnapUntil = 0, 0
+local shotSpinTime = 0.35
 local shotAimTarget
 local flickBackDirection
 local shotRunDirection
@@ -786,8 +787,8 @@ local function saferShotRun(character, root, goal)
 		for _, keeper in ipairs(keepers) do
 			local nowDist = flat(root.Position - keeper.Position).Magnitude
 			local futureDist = flat(root.Position + direction * 10 - keeper.Position).Magnitude
-			if futureDist < 18 then score -= (18 - futureDist) * 7 end
-			if nowDist < 18 then score += (futureDist - nowDist) * 2 end
+			if futureDist < 20 then score -= (20 - futureDist) * 7 end
+			if nowDist < 20 then score += (futureDist - nowDist) * 2 end
 		end
 		if not bestScore or score > bestScore then best, bestScore = direction, score end
 	end
@@ -873,7 +874,7 @@ local function tryShot(goal, directShot, useLob, useCurve)
 	shotFinalizing = false
 	shotIsLob = useLob == true
 	shotIsCurve = useCurve == true
-	if type(env.GoalSnipe) == "table" then env.GoalSnipe.chaos = not useCurve end
+	if type(env.GoalSnipe) == "table" then env.GoalSnipe.chaos = false end
 	shotPhase = directShot and "charge" or "flick"
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
@@ -907,7 +908,7 @@ local function tryShot(goal, directShot, useLob, useCurve)
 			task.wait(0.05)
 			if not valid() then return end
 		end
-		if useLob then
+		do
 			local currentCamera = workspace.CurrentCamera
 			if currentCamera and shotAimTarget then
 				local eye = currentCamera.CFrame.Position
@@ -969,7 +970,8 @@ local function tryShot(goal, directShot, useLob, useCurve)
 			holdTime = math.clamp(0.18 + distance * 0.0055, 0.22, 1.0)
 		end
 		local snapLead = (useLob or useCurve) and 0.1 or 0.5
-		task.wait(math.max(0.05, holdTime - snapLead))
+		shotSpinTime = math.max(0.05, holdTime - snapLead)
+		task.wait(shotSpinTime)
 		if not valid() then return end
 		shotFinalizing = true
 		shotPhase = "snap"
@@ -990,15 +992,29 @@ end
 
 local cameraBindName = "IllegalPanelShotCamera"
 RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 2, function()
-	if not alive or not playing or not chargingShot or shotPhase ~= "charge"
-		or not shotIsCurve or not curveHeld or os.clock() >= curveSweepUntil then return end
-	local moved = false
-	if type(mousemoverel) == "function" then moved = pcall(mousemoverel, curveDirection * 4, 0) end
-	if not moved and vimOk and vim then
-		pcall(function()
-			local pos = UIS:GetMouseLocation()
-			vim:SendMouseMoveEvent(pos.X + curveDirection * 4, pos.Y, game)
-		end)
+	if not alive or not playing or not chargingShot or (shotPhase ~= "charge" and shotPhase ~= "snap") then return end
+	if shotPhase == "charge" and shotIsCurve and curveHeld and os.clock() < curveSweepUntil then
+		local moved = false
+		if type(mousemoverel) == "function" then moved = pcall(mousemoverel, curveDirection * 4, 0) end
+		if not moved and vimOk and vim then
+			pcall(function()
+				local pos = UIS:GetMouseLocation()
+				vim:SendMouseMoveEvent(pos.X + curveDirection * 4, pos.Y, game)
+			end)
+		end
+	end
+	local camera = workspace.CurrentCamera
+	local character = player.Character
+	local target = character and opposingGoal(character)
+	if not camera or not target then return end
+	local eye = camera.CFrame.Position
+	if (target - eye).Magnitude < 0.1 then return end
+	local aim = CFrame.lookAt(eye, target)
+	if shotPhase == "charge" then
+		local t = math.clamp((os.clock() - shotStarted) / shotSpinTime, 0, 1)
+		camera.CFrame = aim * CFrame.Angles(0, t * math.pi * 2, 0)
+	else
+		camera.CFrame = aim
 	end
 end)
 
@@ -1130,7 +1146,7 @@ local function playTick()
 		end
 		for _, other in ipairs(Players:GetPlayers()) do
 			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if r and isOpponent(other) and isGoalkeeper(other) and flat(r.Position - root.Position).Magnitude < 24 then
+			if r and isOpponent(other) and isGoalkeeper(other) and flat(r.Position - root.Position).Magnitude < 26 then
 				keeperClose = true
 				break
 			end
@@ -1182,7 +1198,7 @@ local function playTick()
 				nearestDefender = math.min(nearestDefender, distance)
 				local velocity = flat(rival.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
 				local predicted = (offset + velocity * 0.8).Magnitude
-				local safetyRange = isGoalkeeper(opponent) and 24 or 20
+				local safetyRange = isGoalkeeper(opponent) and 26 or 20
 				if distance < safetyRange or predicted < safetyRange then flickThreat = true end
 			end
 		end
@@ -1696,7 +1712,7 @@ local ballisticOk = pcall(function()
 	local chunk = assert(loadstring(source))
 	chunk()
 	ballisticInstance = env.GoalSnipe
-	if ballisticInstance then ballisticInstance.chaos = true; ballisticInstance.spot = 1 end
+	if ballisticInstance then ballisticInstance.chaos = false; ballisticInstance.spot = 1 end
 end)
 startAutoplay()
 if not ballisticOk or not ballisticInstance then playButton.Text = "Auto: ballistic load failed" end
