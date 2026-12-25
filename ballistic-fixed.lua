@@ -492,22 +492,22 @@ RUN:BindToRenderStep("GoalSnipeCam", Enum.RenderPriority.Camera.Value + 1, funct
 	-- ===== BALLISTIC CAMERA : orbit + random look + roll + zoom, remixed ~60x a second =====
 	local root = getRoot(LP.Character)
 	local base = root and (root.Position + Vector3.new(0, 3, 0)) or cam.CFrame.Position
-	local a1, a2 = now * 31.0, now * 23.0
+	local a1, a2 = now * 77.5, now * 57.5
 	local orbit = Vector3.new(
-		math.cos(a1) * (9 + 5 * math.noise(now * 19.0, 1.3)),
+		math.cos(a1) * (9 + 5 * math.noise(now * 47.5, 1.3)),
 		math.sin(a2) * 7 + 2,
-		math.sin(a1 * 1.37) * (9 + 5 * math.noise(now * 17.0, 5.1))
+		math.sin(a1 * 1.37) * (9 + 5 * math.noise(now * 42.5, 5.1))
 	)
 	local eye = base + orbit
 	local dir = Vector3.new(
-		math.noise(now * 67.3, 0.11),
-		math.noise(now * 71.9, 3.37) * 1.5,
-		math.noise(now * 63.1, 7.77)
+		math.noise(now * 168.25, 0.11),
+		math.noise(now * 179.75, 3.37) * 1.5,
+		math.noise(now * 157.75, 7.77)
 	)
 	if dir.Magnitude < 1e-3 then dir = Vector3.new(1, 0, 0) end
 	dir = dir.Unit
-	cam.CFrame = CFrame.lookAt(eye, eye + dir * 40) * CFrame.Angles(0, 0, now * 71.0)
-	cam.FieldOfView = math.clamp((S.camFov or 70) + 38 * math.abs(math.noise(now * 43.0, 2.2)), 20, 120)
+	cam.CFrame = CFrame.lookAt(eye, eye + dir * 40) * CFrame.Angles(0, 0, now * 177.5)
+	cam.FieldOfView = math.clamp((S.camFov or 70) + 38 * math.abs(math.noise(now * 107.5, 2.2)), 20, 120)
 end)
 
 -- =====================================================================
