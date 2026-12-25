@@ -12,7 +12,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 238)
+panel.Size = UDim2.fromOffset(220, 280)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -41,7 +41,7 @@ playButton.Text = "Auto Play: starting"
 playButton.Parent = panel
 local goalButton = makeButton("Goal: AUTO", 60)
 local traceLabel = Instance.new("TextLabel")
-traceLabel.Size = UDim2.new(1, -16, 0, 52)
+traceLabel.Size = UDim2.new(1, -16, 0, 94)
 traceLabel.Position = UDim2.fromOffset(8, 110)
 traceLabel.BackgroundTransparency = 1
 traceLabel.TextColor3 = Color3.new(1, 1, 1)
@@ -49,7 +49,23 @@ traceLabel.TextSize = 13
 traceLabel.TextWrapped = true
 traceLabel.Text = "Dribble trace: waiting"
 traceLabel.Parent = panel
-local stopButton = makeButton("UNEXECUTE [H]", 168)
+local traceInputs = {}
+local function traceInput(label)
+	table.insert(traceInputs, {label = label, time = os.clock()})
+	if #traceInputs > 12 then table.remove(traceInputs, 1) end
+end
+local function recentInputs()
+	local now, list = os.clock(), {}
+	for i = #traceInputs, 1, -1 do
+		local item = traceInputs[i]
+		local age = now - item.time
+		if age > 1.5 then break end
+		table.insert(list, item.label .. " " .. string.format("%.1fs", age))
+		if #list >= 4 then break end
+	end
+	return #list > 0 and table.concat(list, ", ") or "none in 1.5s"
+end
+local stopButton = makeButton("UNEXECUTE [H]", 210)
 local invertGoal = false
 goalButton.Activated:Connect(function()
 	invertGoal = not invertGoal
@@ -451,9 +467,11 @@ local function contestJump(humanoid)
 	if jumpHeld then return end
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
+		traceInput("sent Space")
 		ok = pcall(keypress, 0x20)
 		if ok then jumpMethod = "executor" end
 	elseif vimOk and vim then
+		traceInput("sent Space")
 		ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
 		if ok then jumpMethod = "virtual" end
 	end
@@ -472,10 +490,12 @@ local function autoSprint(on)
 		local ok = false
 		if (not sprintHeld or sprintMethod == "executor")
 			and type(keypress) == "function" and type(keyrelease) == "function" then
+			traceInput("sent Shift")
 			ok = pcall(keypress, 0x10)
 			if ok then sprintMethod = "executor" end
 		end
 		if not ok and (not sprintHeld or sprintMethod == "virtual") and vimOk and vim then
+			traceInput("sent Shift")
 			ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.LeftShift, false, game) end)
 			if ok then sprintMethod = "virtual" end
 		end
@@ -676,9 +696,11 @@ local function tryTackle(targetPlayer)
 	if os.clock() - lastTackle < 1.2 then return true end
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
+		traceInput("sent E")
 		ok = pcall(keypress, 0x45)
 		if ok then tackleMethod = "executor" end
 	elseif vimOk and vim then
+		traceInput("sent E")
 		ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
 		if ok then tackleMethod = "virtual" end
 	end
@@ -698,9 +720,11 @@ local function tryDefensiveKick()
 	end
 	local ok = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
+		traceInput("sent O kick")
 		ok = pcall(keypress, 0x4F)
 		if ok then shotMethod = "executor" end
 	elseif vimOk and vim then
+		traceInput("sent O kick")
 		ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
 		if ok then shotMethod = "virtual" end
 	end
@@ -720,9 +744,11 @@ local function tryShot(goal)
 	end
 	local pressed = false
 	if type(keypress) == "function" and type(keyrelease) == "function" then
+		traceInput("sent O shot")
 		pressed = pcall(keypress, 0x4F)
 		if pressed then shotMethod = "executor" end
 	elseif vimOk and vim then
+		traceInput("sent O shot")
 		pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
 		if pressed then shotMethod = "virtual" end
 	end
@@ -1235,9 +1261,9 @@ attackConnection = RunService.Heartbeat:Connect(function()
 		if ok then
 			if active and not traceWasActive then
 				if os.clock() - traceAttemptAt <= 0.6 then
-					traceLabel.Text = "Dribble after script request: " .. traceAttemptText
+					traceLabel.Text = "Script dodge: " .. traceAttemptText .. "\nInputs: " .. recentInputs()
 				else
-					traceLabel.Text = "Dribble: no script request in last 0.6s"
+					traceLabel.Text = "No script dodge request in 0.6s\nInputs: " .. recentInputs()
 				end
 			end
 			traceWasActive = active == true
@@ -1281,6 +1307,13 @@ env.IllegalPanelStop = stop
 
 stopButton.Activated:Connect(stop)
 keyConnection = UIS.InputBegan:Connect(function(input, processed)
+	if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.W
+		and input.KeyCode ~= Enum.KeyCode.A and input.KeyCode ~= Enum.KeyCode.S
+		and input.KeyCode ~= Enum.KeyCode.D and input.KeyCode ~= Enum.KeyCode.Unknown then
+		traceInput("seen " .. input.KeyCode.Name)
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+		traceInput("seen mouse1")
+	end
 	if not processed and not UIS:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.H then
 		stop()
 	end
