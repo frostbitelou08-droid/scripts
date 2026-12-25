@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "8"
+versionBox.Text = "9"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -887,7 +887,7 @@ local function playTick()
 		end
 		if direction then
 			if shotRunDirection then
-				local smooth = shotRunDirection:Lerp(direction, 0.32)
+				local smooth = shotRunDirection:Lerp(direction, 0.4)
 				if smooth.Magnitude > 0.01 then direction = smooth.Unit end
 			end
 			shotRunDirection = direction
@@ -1025,8 +1025,18 @@ local function playTick()
 			local side = Vector3.new(-forward.Z, 0, forward.X)
 			local keeperOffset = flat(keeperRoot.Position - root.Position)
 			if side:Dot(keeperOffset) > 0 then side = -side end
-			local retreat = keeperClose and -forward * 0.7 or forward * 0.25
-			target = root.Position + (side + retreat).Unit * 16
+			local advance = keeperClose and -forward * 0.35 or forward * 0.7
+			local move = (side * 0.8 + advance).Unit
+			-- Avoid carrying the juke toward the outside of the goal.
+			if goalFrame and goalSize then
+				local here = goalFrame:PointToObjectSpace(root.Position)
+				local nextPos = goalFrame:PointToObjectSpace(root.Position + move * 15)
+				local limit = math.max(goalSize.X * 0.65, 12)
+				if math.abs(nextPos.X) > limit and math.abs(nextPos.X) > math.abs(here.X) then
+					move = (-side * 0.65 + advance).Unit
+				end
+			end
+			target = root.Position + move * 14
 			mode = "JUKE KEEPER"
 		elseif goalVector.Magnitude < 30 and not chargingShot then
 			target = root.Position - forward * 14
@@ -1320,7 +1330,7 @@ local function playTick()
 		wallParams.FilterDescendantsInstances = ignored
 		for _, turn in ipairs({0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4, math.pi}) do
 			local direction = CFrame.Angles(0, turn, 0):VectorToWorldSpace(desired)
-			local hit = workspace:Raycast(root.Position, direction * 6, wallParams)
+			local hit = workspace:Raycast(root.Position, direction * 10, wallParams)
 			if hit and hit.Instance:IsA("BasePart") and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
 				wallNearby = true
 				break
@@ -1337,9 +1347,9 @@ local function playTick()
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * (passive and 1.5 or 5)
 		if wallNearby then
-			local wallHit = workspace:Raycast(root.Position, candidate * 8, wallParams)
+			local wallHit = workspace:Raycast(root.Position, candidate * 12, wallParams)
 			if wallHit and wallHit.Instance:IsA("BasePart") and wallHit.Instance.CanCollide and math.abs(wallHit.Normal.Y) < 0.5 then
-				score -= 35 * (1 - math.clamp(wallHit.Distance / 8, 0, 1))
+				score -= 65 * (1 - math.clamp(wallHit.Distance / 12, 0, 1))
 			end
 		end
 		if carrying then
