@@ -197,6 +197,10 @@ local function dodgeTick()
 			local offset = flat(root.Position - otherRoot.Position)
 			local distance = offset.Magnitude
 			local direction = attack.direction or flat(otherRoot.CFrame.LookVector)
+			if attack.kind == "slide" and not attack.direction then
+				local slideVelocity = flat(otherRoot.AssemblyLinearVelocity)
+				if slideVelocity.Magnitude >= 4 then direction = slideVelocity end
+			end
 			if direction.Magnitude > 0.01 then direction = direction.Unit end
 			local facing = distance > 0.01 and direction:Dot(offset.Unit) or 1
 			local danger = false
@@ -206,7 +210,11 @@ local function dodgeTick()
 				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
 				-- If the start event was missed, allow a nearby released kick.
 				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
-				danger = fresh and charged and distance <= 8 and facing >= 0.55
+				local relative = flat(otherRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
+				local lead = relative.Magnitude > 0.1 and math.clamp(offset:Dot(relative) / relative:Dot(relative), 0, 0.25) or 0
+				local predicted = offset - relative * lead
+				local projectedFacing = predicted.Magnitude > 0.01 and direction:Dot(predicted.Unit) or 1
+				danger = fresh and charged and predicted.Magnitude <= 7.5 and projectedFacing >= 0.38
 			elseif attack.kind == "slide" and distance <= 16 then
 				local age = math.max(0, now - attack.started)
 				local closing = flat(otherRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
@@ -263,6 +271,7 @@ end
 -- Simple field movement. Only target the opposing goal when team identity is known.
 local controllers, moveChar = nil, nil
 local lastMove = 0
+local lastContestJump = 0
 local jukeUntil, jukeDirection = 0, nil
 local feintStart, nextFeint, feintSide = 0, 0, 1
 local renderMoveConnection, simulationMoveConnection
@@ -612,14 +621,43 @@ local function playTick()
 		target, mode = leftScore >= rightScore and left or right, "OPEN"
 	else
 		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
+		if not owner and flat(ball - root.Position).Magnitude < 12 then
+			local nearestOpponent, nearestDistance = nil, math.huge
+			for _, other in ipairs(Players:GetPlayers()) do
+				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+				if r and isOpponent(other) then
+					local distance = flat(r.Position - ball).Magnitude
+					if distance < nearestDistance then nearestOpponent, nearestDistance = other, distance end
+				end
+			end
+			if nearestOpponent and nearestDistance < 8 then
+				local rivalRoot = nearestOpponent.Character and nearestOpponent.Character:FindFirstChild("HumanoidRootPart")
+				local rivalOffset = rivalRoot and flat(rivalRoot.Position - root.Position)
+				local face = flat(root.CFrame.LookVector)
+				if rivalOffset and rivalOffset.Magnitude < 6 and rivalOffset.Magnitude > 0.1
+					and face.Magnitude > 0.1 and face.Unit:Dot(rivalOffset.Unit) > 0.7
+					and not opponentDodging(nearestOpponent) and os.clock() - lastTackle >= 1.2 then
+					tryTackle()
+					mode = "CONTEST: SLIDE"
+				elseif os.clock() - lastContestJump > 1 then
+					humanoid.Jump = true
+					lastContestJump = os.clock()
+					mode = "CONTEST: JUMP"
+				end
+			end
+		end
 		if enemyHas and opponentDodging(holder) then
 			mode = "WAIT: OPPONENT DODGE"
 			if shotHeld and not chargingShot then releaseMouse() end
 		elseif enemyHas and flat(ball - root.Position).Magnitude <= 7 and os.clock() >= nextDefensiveChoice then
 			local toward = flat(ball - root.Position)
 			local facing = flat(root.CFrame.LookVector)
-			local closeAndFacing = toward.Magnitude <= 4.5 and toward.Magnitude > 0.01
-				and facing.Magnitude > 0.01 and facing.Unit:Dot(toward.Unit) > 0.65
+			local holderRoot = holder and holder.Character and holder.Character:FindFirstChild("HumanoidRootPart")
+			local relative = holderRoot and flat(holderRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity) or Vector3.zero
+			local predicted = toward + relative * 0.25
+			local closeAndFacing = holderRoot ~= nil and toward.Magnitude <= 3.0 and predicted.Magnitude <= 3.5
+				and toward.Magnitude > 0.01 and predicted.Magnitude > 0.01
+				and facing.Magnitude > 0.01 and facing.Unit:Dot(predicted.Unit) > 0.85
 			local slideAge = os.clock() - lastTackle
 			local slideCooling = slideAge < 1.2
 			nextDefensiveChoice = os.clock() + 0.12
