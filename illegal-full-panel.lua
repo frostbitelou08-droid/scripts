@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "13"
+versionBox.Text = "14"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -544,19 +544,20 @@ local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
 local shotStarted, shotSnapUntil = 0, 0
 local shotAimTarget
-local flickRunDirection
+local shotRunDirection
 local shotFinalizing = false
 local shotPhase = "idle"
 local shotProtocolUntil = 0
 local lastPickupJump = -100
 local pickupRunUntil, pickupRunDirection = 0, nil
 local shotHeld, shotMethod = false, nil
+local shotKeyCode, shotVirtualKey = 0x4F, Enum.KeyCode.O
 local ignoreAutoOUntil = 0
 local function releaseMouse()
 	if not shotHeld then return end
-	if shotMethod == "executor" then pcall(keyrelease, 0x4F)
+	if shotMethod == "executor" then pcall(keyrelease, shotKeyCode)
 	elseif shotMethod == "virtual" and vimOk and vim then
-		pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.O, false, game) end)
+		pcall(function() vim:SendKeyEvent(false, shotVirtualKey, false, game) end)
 	end
 	shotHeld, shotMethod = false, nil
 end
@@ -576,7 +577,7 @@ local function finishShotVisual()
 	releaseMouse()
 	chargingShot = false
 	shotPhase = "idle"
-	flickRunDirection = nil
+	shotRunDirection = nil
 	local cam = workspace.CurrentCamera
 	if cam and shotCameraFov then cam.FieldOfView = shotCameraFov end
 	shotCameraFov = nil
@@ -708,6 +709,7 @@ local function tryDefensiveKick()
 		if ok and active then return false end
 	end
 	local ok = false
+	shotKeyCode, shotVirtualKey = 0x4F, Enum.KeyCode.O
 	ignoreAutoOUntil = os.clock() + 0.25
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 
@@ -762,7 +764,7 @@ local function saferShotRun(character, root, goal)
 	return best
 end
 
-local function tryShot(goal)
+local function tryShot(goal, directShot, useLob)
 	if chargingShot or shotHeld or os.clock() < nextShot or os.clock() - lastDodge < 0.6 then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
@@ -776,7 +778,7 @@ local function tryShot(goal)
 	shotAimTarget = goal
 	chargingShot = true
 	shotFinalizing = false
-	shotPhase = "flick"
+	shotPhase = directShot and "charge" or "flick"
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
@@ -784,35 +786,40 @@ local function tryShot(goal)
 		local function valid()
 			return alive and playing and chargingShot and token == shotToken and player.Character == character
 		end
-		local ok = false
-		if type(keypress) == "function" and type(keyrelease) == "function" then
-			ok = pcall(keypress, 0x51)
-			if ok then flickMethod = "executor" end
-		elseif vimOk and vim then
-			ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Q, false, game) end)
-			if ok then flickMethod = "virtual" end
+		if not directShot then
+			local ok = false
+			if type(keypress) == "function" and type(keyrelease) == "function" then
+				ok = pcall(keypress, 0x51)
+				if ok then flickMethod = "executor" end
+			elseif vimOk and vim then
+				ok = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Q, false, game) end)
+				if ok then flickMethod = "virtual" end
+			end
+			if ok then flickHeld = true end
+			task.wait(0.117)
+			releaseFlick()
+			task.wait(0.83)
+			if not valid() then return end
+			shotPhase = "jump"
+			contestJump(humanoid, true, 0.176)
+			task.wait(0.05)
+			if not valid() then return end
 		end
-		if ok then flickHeld = true end
-		task.wait(0.117)
-		releaseFlick()
-		task.wait(0.83)
-		if not valid() then return end
-		shotPhase = "jump"
-		contestJump(humanoid, true, 0.176)
-		task.wait(0.05)
-		if not valid() then return end
 		local pressed = false
+		shotKeyCode = useLob and 0x46 or 0x4F
+		shotVirtualKey = useLob and Enum.KeyCode.F or Enum.KeyCode.O
 		ignoreAutoOUntil = os.clock() + 0.25
 		if type(keypress) == "function" and type(keyrelease) == "function" then
-			pressed = pcall(keypress, 0x4F)
+			pressed = pcall(keypress, shotKeyCode)
 			if pressed then shotMethod = "executor" end
 		elseif vimOk and vim then
-			pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
+			pressed = pcall(function() vim:SendKeyEvent(true, shotVirtualKey, false, game) end)
 			if pressed then shotMethod = "virtual" end
 		end
 		if not pressed then finishShotVisual(); nextShot = os.clock() + 1; return end
 		shotHeld = true
 		shotPhase = "charge"
+		shotStarted = os.clock()
 		task.wait(0.42)
 		if not valid() then return end
 		shotFinalizing = true
@@ -836,6 +843,13 @@ local function tryShot(goal)
 end
 
 local cameraBindName = "IllegalPanelShotCamera"
+RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 2, function()
+	if not alive or not playing or not chargingShot or (shotPhase ~= "charge" and shotPhase ~= "snap") then return end
+	local camera, target = workspace.CurrentCamera, shotAimTarget
+	if not camera or not target then return end
+	local eye = camera.CFrame.Position
+	if (target - eye).Magnitude > 0.1 then camera.CFrame = CFrame.lookAt(eye, target) end
+end)
 
 local function playTick()
 	if not playing or os.clock() - lastMove < 0.05 then return end
@@ -856,17 +870,17 @@ local function playTick()
 		local owner, ball, known = ballInfo()
 		if known and not owner and ball then
 			local towardBall = flat(ball - root.Position)
-			if towardBall.Magnitude > 2 and towardBall.Magnitude < 22 then
-				local blended = towardBall.Unit * 0.7 + (direction or towardBall.Unit) * 0.3
+			if towardBall.Magnitude > 1.5 and towardBall.Magnitude < 24 then
+				local blended = towardBall.Unit * 0.8 + (direction or towardBall.Unit) * 0.2
 				if blended.Magnitude > 0.01 then direction = blended.Unit end
 			end
 		end
 		if direction then
-			if flickRunDirection then
-				local smooth = flickRunDirection:Lerp(direction, 0.3)
+			if shotRunDirection then
+				local smooth = shotRunDirection:Lerp(direction, 0.15)
 				if smooth.Magnitude > 0.01 then direction = smooth.Unit end
 			end
-			flickRunDirection = direction
+			shotRunDirection = direction
 			local ok = pcall(controllers.SetMoveCommand, character, direction)
 			if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
 		end
@@ -921,18 +935,44 @@ local function playTick()
 			local sideLimit = math.max(2, goalSize.X * 0.5 - 1) + math.max(0, math.abs(localPos.Z) - 8) * 0.4
 			goodAngle = math.abs(localPos.X) <= sideLimit and math.abs(localPos.Z) >= 2
 		end
-		local keeperClose = false
+		local keeperClose, keeperDiving, keeperInLane = false, false, false
+		local keeperDistance = math.huge
+		for _, other in ipairs(Players:GetPlayers()) do
+			local c = other.Character
+			if c and isOpponent(other) and isGoalkeeper(other) then
+				local keeperRoot = c:FindFirstChild("HumanoidRootPart")
+				if keeperRoot then
+					keeperDistance = math.min(keeperDistance, flat(keeperRoot.Position - root.Position).Magnitude)
+					if math.abs(keeperRoot.CFrame.UpVector.Y) < 0.45 then keeperDiving = true end
+				end
+				for _, obj in ipairs({other, c}) do
+					if obj:GetAttribute("Diving") == true or obj:GetAttribute("IsDiving") == true
+						or obj:GetAttribute("Ragdolled") == true then keeperDiving = true end
+				end
+				local h = c:FindFirstChildOfClass("Humanoid")
+				local animator = h and h:FindFirstChildOfClass("Animator")
+				if animator then
+					local ok, tracks = pcall(animator.GetPlayingAnimationTracks, animator)
+					if ok then
+						for _, track in ipairs(tracks) do
+							local name = ((track.Animation and track.Animation.Name) or track.Name or ""):lower()
+							if name:find("dive", 1, true) then keeperDiving = true; break end
+						end
+					end
+				end
+			end
+		end
 		for _, other in ipairs(Players:GetPlayers()) do
 			local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if r and isOpponent(other) and isGoalkeeper(other) and flat(r.Position - root.Position).Magnitude < 26 then
+			if r and isOpponent(other) and isGoalkeeper(other) and flat(r.Position - root.Position).Magnitude < 30 then
 				keeperClose = true
 				break
 			end
 		end
 		local shotTarget, shotClearance = nil, -math.huge
-		if goalVector.Magnitude >= 40 and goalVector.Magnitude <= 75 and goodAngle and not keeperClose and goalFrame and goalSize then
-			for _, side in ipairs({0, -0.22, 0.22}) do
-				local point = (goalFrame * CFrame.new(goalSize.X * side, -goalSize.Y * 0.22, 0)).Position
+		if goalVector.Magnitude >= (keeperDiving and 26 or 48) and goalVector.Magnitude <= 82 and goodAngle and (not keeperClose or keeperDiving) and goalFrame and goalSize then
+			for _, side in ipairs({0}) do
+				local point = (goalFrame * CFrame.new(goalSize.X * side, goalSize.Y * 0.14, 0)).Position
 				local lane = flat(point - root.Position)
 				local clearance = math.huge
 				if lane.Magnitude > 0.1 then
@@ -950,14 +990,17 @@ local function playTick()
 				end
 			end
 		end
-		if shotTarget and shotClearance >= 3.5 and not chargingShot then
-			if tryShot(shotTarget) then
+		local useLob = shotTarget and keeperDiving and keeperDistance >= 10
+		local flickSafe = shotTarget and not keeperDiving and not keeperClose and goalVector.Magnitude >= 48
+		if shotTarget and (useLob or (flickSafe and shotClearance >= 4)) and not chargingShot then
+			if tryShot(shotTarget, useLob, useLob) then
 				local direction = saferShotRun(character, root, goal)
+				shotRunDirection = direction
 				if direction then
 					local ok = pcall(controllers.SetMoveCommand, character, direction)
 					if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
 				end
-				playButton.Text = "Auto: FLICK"
+				playButton.Text = useLob and "Auto: LOB" or "Auto: FLICK"
 				return
 			else
 				mode = "NO SHOT CONTROL"
@@ -965,9 +1008,16 @@ local function playTick()
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
 		end
-		if (goalVector.Magnitude < 40 or keeperClose) and not chargingShot then
+		if (goalVector.Magnitude < 48 or keeperClose) and not keeperDiving and not chargingShot then
 			target = root.Position - forward * 14
 			mode = "MAKE SPACE"
+		elseif not goodAngle and goalVector.Magnitude < 85 and goalFrame then
+			-- Move toward the center rather than continue along the sideline.
+			local towardCenter = flat(goal - root.Position)
+			if towardCenter.Magnitude > 0.1 then
+				target = root.Position + towardCenter.Unit * math.min(14, math.max(3, towardCenter.Magnitude - 48))
+				mode = "FIND ANGLE"
+			end
 		end
 	elseif teammateHas then
 		local toGoal = flat(goal - ball)
@@ -1423,7 +1473,7 @@ local ballisticOk = pcall(function()
 	local chunk = assert(loadstring(source))
 	chunk()
 	ballisticInstance = env.GoalSnipe
-	if ballisticInstance then ballisticInstance.chaos = false end
+	if ballisticInstance then ballisticInstance.chaos = false; ballisticInstance.spot = 4 end
 end)
 startAutoplay()
 if not ballisticOk or not ballisticInstance then playButton.Text = "Auto: ballistic load failed" end
