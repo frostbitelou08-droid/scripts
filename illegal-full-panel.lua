@@ -167,29 +167,6 @@ local function dodgeTick()
 		if ok and active then return end
 	end
 	local now = workspace:GetServerTimeNow()
-	-- Read the game's slide state even if the start event was missed.
-	local constants = slide.Constants
-	if type(slide.GetSlidingUntil) == "function" and type(constants) == "table"
-		and type(constants.TotalMotionSeconds) == "number" then
-		for _, other in ipairs(Players:GetPlayers()) do
-			local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
-			if otherRoot and isOpponent(other) and (otherRoot.Position - root.Position).Magnitude <= 20 then
-				local ok, untilTime = pcall(slide.GetSlidingUntil, other.Character)
-				if ok and type(untilTime) == "number" then
-					local age = now - (untilTime - constants.TotalMotionSeconds)
-					if age >= -0.06 and age <= constants.TotalMotionSeconds + 0.06 then
-						local previous = attacks[other]
-						local started = untilTime - constants.TotalMotionSeconds
-						if not previous or previous.kind ~= "slide" or math.abs(previous.started - started) > 0.15 then
-							previous = { kind = "slide", started = started }
-							attacks[other] = previous
-						end
-						previous.seen = now
-					end
-				end
-			end
-		end
-	end
 	for other, attack in pairs(attacks) do
 		local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
 		if not otherRoot or not isOpponent(other) or now - attack.seen > 1.0 then
@@ -206,47 +183,30 @@ local function dodgeTick()
 				local charge = attack.chargeDuration or (attack.chargeStarted and now - attack.chargeStarted)
 				local fresh = not attack.releasedAt or now - attack.releasedAt <= 0.35
 				-- If the start event was missed, allow a nearby released kick.
-				local charged = charge and charge >= 0.225 or (charge == nil and attack.releasedAt ~= nil)
+				local charged = charge and charge >= 0.2 or (charge == nil and attack.releasedAt ~= nil)
 				danger = fresh and charged and distance <= 8 and facing >= 0.55
-			elseif attack.kind == "slide" and distance <= 20 then
+			elseif attack.kind == "slide" and distance <= 9 and facing >= 0.6 then
 				local age = math.max(0, now - attack.started)
-				local attackerVelocity = flat(otherRoot.AssemblyLinearVelocity)
-				if not attack.direction and attackerVelocity.Magnitude >= 4 then direction = attackerVelocity.Unit end
-				local relative = attackerVelocity - flat(root.AssemblyLinearVelocity)
-				if relative.Magnitude > 1 then
-					local timeToClosest = math.clamp(offset:Dot(relative) / relative:Dot(relative), 0, 0.55)
-					if timeToClosest > 0 and (offset - relative * timeToClosest).Magnitude <= 6.5 then danger = true end
-				end
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
-					local first = constants.HitboxDelaySeconds
+					local start = constants.HitboxDelaySeconds
 					local span = constants.HitboxSeconds
-					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
-						local beginAt = math.max(age, first)
-						local endAt = math.min(first + span, age + 0.55)
-						local box = hitboxes and hitboxes.SlideTackle
-						local radius = 4.5
-						if type(box) == "table" and typeof(box.Size) == "Vector3" then
-							radius = math.clamp(math.max(box.Size.X, box.Size.Z) * 0.5 + 1.4, 4, 6.5)
-						end
-						local okCurrent, currentTravel = pcall(slide.GetTravel, age)
-						if okCurrent and type(currentTravel) == "number" and endAt >= beginAt then
-							for i = 0, 10 do
-								local moment = beginAt + (endAt - beginAt) * i / 10
-								local okFuture, futureTravel = pcall(slide.GetTravel, moment)
-								if okFuture and type(futureTravel) == "number" then
-									local advance = math.max(0, futureTravel - currentTravel)
-									local theirs = flat(otherRoot.Position) + direction * advance
-									local mine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (moment - age)
-									if (mine - theirs).Magnitude <= radius then danger = true; break end
-								end
+					if type(start) == "number" and type(span) == "number" and age <= start + span + 0.06 then
+						local future = math.max(age, start)
+						if future - age <= 0.20 then
+							local ok1, currentTravel = pcall(slide.GetTravel, age)
+							local ok2, futureTravel = pcall(slide.GetTravel, future)
+							if ok1 and ok2 and type(currentTravel) == "number" and type(futureTravel) == "number" then
+								local advance = math.max(0, futureTravel - currentTravel)
+								local predictedOther = flat(otherRoot.Position) + direction * advance
+								local predictedMine = flat(root.Position) + flat(root.AssemblyLinearVelocity) * (future - age)
+								danger = (predictedMine - predictedOther).Magnitude <= 4.5
 							end
 						end
 					end
 				end
 			end
 			if danger and not attack.fired then
-				if attack.kind == "slide" and prepareForSlideDodge then prepareForSlideDodge() end
 				local ok, available = pcall(controls.IsAvailable, "Dribble")
 				if ok and available then
 					local made, input = pcall(controls.CreateInput, "Dribble")
