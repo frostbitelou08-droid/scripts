@@ -1,5 +1,15 @@
 --[[
-    Illegal Soccer - Fly v18  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v19  (Roblox / Delta executor, MuMu Player)
+
+    v19 (after the v18 SCAN: main SAW the alt move but late + glitchy):
+      * v18 scan: mode=POS (the position-only packet the server accepted), srvApplied=8
+        on corr=16 - every server correction snapped the stream back to the server's
+        LAGGING copy, so other screens saw the alt stutter back and forth. v19 only
+        resync to a correction that is > 20 studs away (a real faceoff/teleport).
+      * PKT mode AUTO is the default again: position always, and the airborne state
+        bytes (b9/b10/b11/b14) once the stream is above the ground, so the server can
+        take the climb while the ground stamp (POS) stays the proven one.
+      * Old v18 "POS" configs map to AUTO. srvLag is printed in SCAN.
 
     v18 (after the v17 SCAN + the v8 REC rows decoded by hand):
       * THE PACKET'S STATE BYTES ARE THE MOVE INTENT. The v8 REC rows (211 real
@@ -251,7 +261,7 @@ local S = {
   gentle = false, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
   netPos = nil, netLast = 0, netMax = 45, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
-  pktMode = "FULL", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
+  pktMode = "AUTO", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
   patchSt = nil, standOff = nil, floorTick = 0, camOff = nil,
   lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
   suspAt = 0, resumeAt = 0, gState = nil, airBytes = nil, airMask = nil, gHits = 0, airHits = 0, suspBtn = nil,
@@ -291,7 +301,9 @@ local function loadCfg()
       if nm then S.netMax = math.clamp(tonumber(nm) or 30, 4, 140) end
       if t:find('"airFlag"%s*:%s*true') then S.airFlag = true end
       local pmd = t:match('"pkt"%s*:%s*"(%u+)"')
-      if pmd and (pmd == "FULL" or pmd == "POS" or pmd == "OFF") then S.pktMode = pmd end
+      -- v19: AUTO is the default (POS saves from v18 map to AUTO = pos on the ground,
+      -- full motion block once airborne)
+      if pmd and (pmd == "FULL" or pmd == "OFF" or pmd == "AUTO") then S.pktMode = pmd end
       local md = t:match('"mode"%s*:%s*"(%u+)"')
       if md then
         for _, m in ipairs(MODES) do if m == md then S.mode = md end end
@@ -835,7 +847,13 @@ local function step(dt)
     -- horizontal only - a server that still pin the y to the ground must not undo our climb
     S.srvUse = S.srvSeq
     local oldNet = S.netPos
-    if (S.srvPos - oldNet).Magnitude > 0.75 then
+    local gapS = (S.srvPos - oldNet).Magnitude
+    S.srvLag = (S.srvLag or 0) * 0.7 + gapS * 0.3
+    -- v19: the server's copy trail our stream by one round trip. Snapping the stream
+    -- back to it on every packet was the "delayed then jump" ping-pong on other screens
+    -- (v18 scan: srvApplied=8, corr=16, delta 105). Only a real displacement
+    -- (faceoff / teleport, > 20 studs) move the stream now.
+    if gapS > 20 then
       S.srvApplied += 1
       S.netPos = Vector3.new(S.srvPos.X, oldNet.Y, S.srvPos.Z)
       S.pos = S.pos + (S.netPos - oldNet)
@@ -1475,11 +1493,12 @@ local function patchBuf(b, pos)
       if v > 127 then v = 127 elseif v < -128 then v = -128 end
       return v % 256
     end
+    local above = (S.groundY and pos.Y > S.groundY + 0.35) or math.abs(S.netVY or 0) > 2.5
     if am and ab and #tb >= 16 and pm == "FULL" then
       for i = 1, 6 do
         if am[i] then tb[8 + i] = ab[i] end
       end
-    elseif pm == "FULL" and #tb >= 16 then
+    elseif (pm == "FULL" or (pm == "AUTO" and above)) and #tb >= 16 then
       local vy = S.netVY or 0
       tb[9] = s8((S.netDirX or 0) * 20)
       tb[11] = s8((S.netDirZ or 0) * 20)
@@ -1914,7 +1933,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v18 SCAN ===")
+  add("=== ILLEGAL FLY v19 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -2013,11 +2032,11 @@ local function doScan()
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
   add("v18 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
-    add("PATCHST v18: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
+    add("PATCHST v19: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v18: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried))
+    add("STREAM v19: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -2375,16 +2394,17 @@ local function buildUi()
   netLabel.Parent = f
   S.netLabel = netLabel
 
-  local pktBtn = mkBtn(f, "PKT: FULL  (pos + move + air)", 8, 418, 220, 30, 10)
+  local pktBtn = mkBtn(f, "PKT: AUTO  (pos + air state when airborne)", 8, 418, 220, 30, 10)
   pktBtn.MouseButton1Click:Connect(function()
-    local order = { "FULL", "POS", "OFF" }
+    local order = { "AUTO", "FULL", "POS", "OFF" }
     local at = 1
     for i, m in ipairs(order) do if m == S.pktMode then at = i end end
     S.pktMode = order[(at % #order) + 1]
     saveCfg()
     if refreshUi then refreshUi() end
     if S.status then
-      if S.pktMode == "FULL" then S.status.Text = "PKT FULL: pos + move dir + vy + air state"
+      if S.pktMode == "AUTO" then S.status.Text = "PKT AUTO: pos always, + air state once you leave the ground"
+      elseif S.pktMode == "FULL" then S.status.Text = "PKT FULL: pos + move dir + vy + air state"
       elseif S.pktMode == "POS" then S.status.Text = "PKT POS: x/y/z only (v15 packet, state bytes untouched)"
       else S.status.Text = "PKT OFF: the game's own packet, nothing patched" end
     end
@@ -2446,10 +2466,11 @@ local function buildUi()
       S.modeBtn.BackgroundColor3 = (S.mode == "CTRL3D" or S.autoSwitched) and COL_WARN or COL_OFF
     end
     if S.airBtn then
-      if S.pktMode == "FULL" then S.airBtn.Text = "PKT: FULL  (pos + move + air state)"
+      if S.pktMode == "AUTO" then S.airBtn.Text = "PKT: AUTO  (pos + air state when airborne)"
+      elseif S.pktMode == "FULL" then S.airBtn.Text = "PKT: FULL  (pos + move + air state)"
       elseif S.pktMode == "POS" then S.airBtn.Text = "PKT: POS only  (v15 packet)"
       else S.airBtn.Text = "PKT: OFF  (game packet untouched)" end
-      S.airBtn.BackgroundColor3 = (S.pktMode == "FULL") and COL_ON or COL_OFF
+      S.airBtn.BackgroundColor3 = (S.pktMode == "AUTO" or S.pktMode == "FULL") and COL_ON or COL_OFF
     end
     if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 45) + 0.5)) end
     if S.spdLabel then S.spdLabel.Text = string.format("SPD %d", math.floor(S.speed + 0.5)) end
@@ -2526,7 +2547,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v18 loaded: press F (or tap FLY) - the packet now carry the move direction + vertical speed + air state (decoded from your REC rows), stream 45/s, teleport resync; PKT button: FULL / POS / OFF"
+return "Illegal Fly v19 loaded: press F (or tap FLY) - stream 45/s, lag-tolerant corrections, PKT AUTO (pos always, air state once airborne); PKT button: AUTO / FULL / POS / OFF"
 
 
 
