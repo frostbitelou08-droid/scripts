@@ -275,6 +275,7 @@ local lastContestJump = 0
 local recovering = {}
 local jukeUntil, jukeDirection = 0, nil
 local feintStart, nextFeint, feintSide = 0, 0, 1
+local vimOk, vim = pcall(game.GetService, game, "VirtualInputManager")
 local jumpHeld, jumpMethod = false, nil
 local function releaseJump()
 	if not jumpHeld then return end
@@ -300,7 +301,7 @@ end
 local renderMoveConnection, simulationMoveConnection
 
 local ownedMove
-local vimOk, vim = pcall(game.GetService, game, "VirtualInputManager")
+
 local sprintHeld, sprintMethod = false, nil
 local function autoSprint(on)
 	if on == sprintHeld then return end
