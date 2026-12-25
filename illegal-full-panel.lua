@@ -707,6 +707,7 @@ local function tryDefensiveKick()
 		if ok and active then return false end
 	end
 	local ok = false
+	shotKeyCode, shotVirtualKey = 0x4F, Enum.KeyCode.O
 	ignoreAutoOUntil = os.clock() + 0.25
 	if type(keypress) == "function" and type(keyrelease) == "function" then
 
