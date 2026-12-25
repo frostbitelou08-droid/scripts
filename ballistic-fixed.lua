@@ -360,12 +360,11 @@ local function edit(c, phase)
 		S.chargeAt = 0
 		S.shooting = false
 		S.snapUntil = os.clock() + CFG.SnapTime
-		-- Set the direction synchronously before the original shot is sent.
+		-- Keep the goal in the shot command. The camera turns away after Send.
 		local cam = WS.CurrentCamera
-		if S.snapOn and cam then
-			local eye = cam.CFrame.Position
-			if (p - eye).Magnitude > 0.5 then cam.CFrame = CFrame.lookAt(eye, p) end
-			if S.wasChaos then cam.FieldOfView = S.camFov or 70; S.wasChaos = false end
+		if S.snapOn and cam and S.wasChaos then
+			cam.FieldOfView = S.camFov or 70
+			S.wasChaos = false
 		end
 	else
 		S.chargeAt = os.clock()
@@ -457,10 +456,15 @@ RUN:BindToRenderStep("GoalSnipeCam", Enum.RenderPriority.Camera.Value + 1, funct
 		local g = enemyGoal()
 		if g then pos = pointOn(g, spotSide(g)) end
 	elseif S.on and S.snapOn and now < S.snapUntil then
-		pos = S.snapPos
-		if not pos then
+		local target = S.snapPos
+		if not target then
 			local g = enemyGoal()
-			if g then pos = pointOn(g, spotSide(g)) end
+			if g then target = g.Position end
+		end
+		if target then
+			local eye = cam.CFrame.Position
+			local away = Vector3.new(eye.X - target.X, 0, eye.Z - target.Z)
+			if away.Magnitude > 0.01 then pos = eye + away.Unit * 100 end
 		end
 	end
 	if pos then
@@ -604,7 +608,7 @@ local aimBtn = makeButton(rowA, "AIM: ON", UDim2.new(1, -80, 1, 0), UDim2.fromOf
 local spotBtn = makeButton(rowA, "SPOT: AUTO", UDim2.fromOffset(74, 34), UDim2.new(1, -74, 0, 0), nil, 11)
 
 local rowB = newRow(3, 32)
-local snapBtn = makeButton(rowB, "CAM SNAP: ON", UDim2.new(0.5, -3, 1, 0), UDim2.fromOffset(0, 0), nil, 11)
+local snapBtn = makeButton(rowB, "CAM AWAY: ON", UDim2.new(0.5, -3, 1, 0), UDim2.fromOffset(0, 0), nil, 11)
 local pwrBtn = makeButton(rowB, "POWER: ON", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), nil, 11)
 
 local rowC = newRow(4, 32)
@@ -662,7 +666,7 @@ refresh = function()
 	if not gui or not gui.Parent then return end
 	aimBtn.Text = S.on and "AIM: ON" or "AIM: OFF"
 	aimBtn.BackgroundColor3 = S.on and Color3.fromRGB(34, 150, 92) or Color3.fromRGB(30, 38, 48)
-	snapBtn.Text = S.snapOn and "CAM SNAP: ON" or "CAM SNAP: OFF"
+	snapBtn.Text = S.snapOn and "CAM AWAY: ON" or "CAM AWAY: OFF"
 	snapBtn.BackgroundColor3 = S.snapOn and Color3.fromRGB(40, 90, 150) or Color3.fromRGB(30, 38, 48)
 	pwrBtn.Text = S.powerOn and "POWER: ON" or "POWER: OFF"
 	pwrBtn.BackgroundColor3 = S.powerOn and Color3.fromRGB(40, 90, 150) or Color3.fromRGB(30, 38, 48)
