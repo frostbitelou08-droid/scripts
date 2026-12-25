@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "15"
+versionBox.Text = "16"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -835,7 +835,7 @@ local function tryShot(goal, directShot, useLob)
 		shotHeld = true
 		shotPhase = "charge"
 		shotStarted = os.clock()
-		task.wait(0.42)
+		task.wait(useLob and 0.4 or 0.42)
 		if not valid() then return end
 		shotFinalizing = true
 		shotPhase = "snap"
@@ -989,8 +989,10 @@ local function playTick()
 				break
 			end
 		end
+		local verifiedGoalkeeperState = matchSettings and type(matchSettings.IsGoalkeeperCharacter) == "function"
+		local urgentLob = verifiedGoalkeeperState and (keeperDiving or not keeperRootPart)
 		local shotTarget, shotClearance, cornerScore = nil, -math.huge, -math.huge
-		if goalVector.Magnitude >= (keeperDiving and 26 or 30) and goalVector.Magnitude <= 82 and goodAngle and (not keeperClose or keeperDiving) and goalFrame and goalSize then
+		if goalFrame and goalSize and (urgentLob or (goalVector.Magnitude >= 30 and goalVector.Magnitude <= 82 and goodAngle and not keeperClose)) then
 			for _, corner in ipairs({{-1,1},{1,1},{-1,-1},{1,-1}}) do
 				local point = (goalFrame * CFrame.new(goalSize.X * 0.28 * corner[1], goalSize.Y * 0.25 * corner[2], 0)).Position
 				local lane = flat(point - root.Position)
@@ -1012,7 +1014,7 @@ local function playTick()
 				end
 			end
 		end
-		local useLob = shotTarget and keeperDiving and keeperDistance >= 10
+		local useLob = shotTarget and urgentLob
 		local keeperAway = not keeperRootPart or flat(keeperRootPart.Position - goal).Magnitude > 32
 		local openGoal = shotTarget and keeperAway and shotClearance >= 5
 		local directShot = useLob or openGoal
@@ -1065,6 +1067,35 @@ local function playTick()
 			local move = advance + side * (threat and threatDistance < 30 and 0.8 or 0.15)
 			if move.Magnitude > 0.1 then target = root.Position + move.Unit * 14 end
 			mode = "MAKE WAY TEST"
+		end
+		-- Use the line between both goals to leave the sides or back of the net.
+		if not chargingShot and goalVector.Magnitude < 90 then
+			local mine = teamName(character)
+			local data = workspace:FindFirstChild("Map")
+			data = data and data:FindFirstChild("Data")
+			local ownSide = mine
+			if invertGoal and ownSide then ownSide = ownSide == "Team1" and "Team2" or "Team1" end
+			local holderSide = ownSide and data and data:FindFirstChild(ownSide)
+			local ownGoal = holderSide and holderSide:FindFirstChild("Goal")
+			local ownPos
+			if ownGoal and ownGoal:IsA("BasePart") then ownPos = ownGoal.Position
+			elseif ownGoal and ownGoal:IsA("Model") then ownPos = ownGoal:GetPivot().Position end
+			if ownPos then
+				local axis = flat(goal - ownPos)
+				if axis.Magnitude > 1 then
+					axis = axis.Unit
+					local offset = flat(root.Position - goal)
+					local depth = -offset:Dot(axis)
+					local lateral = Vector3.new(-axis.Z, 0, axis.X)
+					local sideDist = math.abs(offset:Dot(lateral))
+					local width = goalSize and goalSize.X or 20
+					if depth < 18 and sideDist > math.max(8, width * 0.4) then
+						local escape = goal - axis * 35
+						target = Vector3.new(escape.X, root.Position.Y, escape.Z)
+						mode = "LEAVE GOAL SIDE"
+					end
+				end
+			end
 		end
 	elseif teammateHas then
 		local toGoal = flat(goal - ball)
@@ -1540,3 +1571,5 @@ task.spawn(function()
 		task.wait(1)
 	end
 end)
+
+
