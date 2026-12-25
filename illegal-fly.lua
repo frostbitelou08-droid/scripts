@@ -1,13 +1,18 @@
 --[[
-    Illegal Soccer - Fly v2   (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v3   (Roblox / Delta executor, MuMu Player)
     Direct client-side flight that cannot be fought by the game's own controller.
 
     v1 used a physics constraint (LinearVelocity) + PlatformStand. If the game's
     character controller writes the HumanoidRootPart position/velocity every frame,
     or the root is anchored/re-simulated, the constraint loses and nothing happens.
-    v2 drives the HumanoidRootPart directly: the root is parked (Anchored) and its
-    CFrame is written every frame from the bot's own integrated position, so the
-    flight always show up on screen, no matter what the game controller does.
+    v2 anchored the root and wrote CFrame locally: it moved on MY screen but the
+    server (which still owned the anchored part) sent the old position back, so it
+    teleported back and nobody else saw it. Anchored parts never replicate client
+    CFrame changes.
+    v3 keeps the root UNANCHORED and network-owned by the client, and write the
+    CFrame + velocity in every update phase (RenderStepped, Stepped, Heartbeat) so
+    the write always lands after the game's own controller and replicate to the
+    server / other players.
 
     Load in Delta:
       loadstring(game:HttpGet("https://raw.githubusercontent.com/frostbitelou08-droid/scripts/main/illegal-fly.lua"))()
@@ -45,6 +50,7 @@ local S = {
   gui = nil, status = nil, diag = nil, flyBtn = nil, autoBtn = nil, lookBtn = nil, spdLabel = nil, smLabel = nil,
   root = nil, hum = nil, pos = nil, vel = nil, rot = nil, oldAnchored = nil,
   lastWrite = nil, manualUntil = 0, lastUi = 0, writes = 0, fights = 0, stateAt = 0,
+  lastStepped = 0, owner = "?", steps = 0,
   conns = {},
   keys = {},
   holdUp = false, holdDown = false,
@@ -121,10 +127,12 @@ local function writeRoot()
     local ok, res = pcall(function() return CFrame.new(S.pos) end)
     if ok then cfNew = res end
   end
+  if root.Anchored then pcall(function() root.Anchored = false end) end
   if cfNew then pcall(function() root.CFrame = cfNew end) end
   local v = S.vel or ZERO
   pcall(function() root.AssemblyLinearVelocity = v end)
   pcall(function() root.AssemblyAngularVelocity = ZERO end)
+  pcall(function() root.Velocity = v end)
   S.writes += 1
   S.lastWrite = S.pos
 end
@@ -140,9 +148,17 @@ local function initRig(root, hum)
   S.lastWrite = root.Position
   S.writes = 0
   S.fights = 0
-  pcall(function() root.Anchored = true end)
+  S.steps = 0
+  -- keep the root unanchored so the client physics/replication actually carry it
+  pcall(function() root.Anchored = false end)
+  -- claim network ownership of the character (pcall: only the server may refuse)
+  pcall(function() root:SetNetworkOwnershipAuto() end)
+  pcall(function() root:SetNetworkOwner(LP) end)
   pcall(function() hum.PlatformStand = true end)
   pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+  -- remember who owns the root, for the diagnostic line
+  local okO, o = pcall(function() return root:GetNetworkOwner() end)
+  if okO and o ~= nil then S.owner = (o == LP) and "me" or "other" else S.owner = "?" end
   S.stateAt = os.clock()
 end
 
@@ -158,7 +174,8 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("drive: CFrame+anchor  writes %d  game-fights %d", S.writes, S.fights)
+      S.diag.Text = string.format("v3 CFrame+vel  writes %d  fights %d  anch %s  owner %s",
+        S.writes, S.fights, (S.root and S.root.Anchored) and "YES" or "no", S.owner)
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -177,7 +194,7 @@ local function step(dt)
     initRig(root, hum)
   else
     S.hum = hum
-    if root.Anchored ~= true then pcall(function() root.Anchored = true end) end
+    if root.Anchored then pcall(function() root.Anchored = false end) end
     if hum.PlatformStand ~= true then pcall(function() hum.PlatformStand = true end) end
     if os.clock() - S.stateAt > 0.5 then
       S.stateAt = os.clock()
@@ -282,7 +299,18 @@ local function onHeartbeat(dt)
   if not S.on then return end
   local root = S.root
   if root and root.Parent and S.pos then
-    if root.Anchored ~= true then pcall(function() root.Anchored = true end) end
+    if root.Anchored then pcall(function() root.Anchored = false end) end
+    writeRoot()
+  end
+end
+
+-- re-apply the frame's position right before physics and again after it, so the
+-- game's own controller cannot leave us at its old position
+local function onStepped(t, dt)
+  if not S.on then return end
+  local root = S.root
+  if root and root.Parent and S.pos then
+    S.steps += 1
     writeRoot()
   end
 end
@@ -306,6 +334,7 @@ local function setFly(on)
     local root, hum = S.root, S.hum
     if root and root.Parent then
       pcall(function() root.Anchored = S.oldAnchored == true end)
+      pcall(function() root:SetNetworkOwnershipAuto() end)
       pcall(function() root.AssemblyLinearVelocity = S.vel or ZERO end)
       pcall(function() root.AssemblyAngularVelocity = ZERO end)
     end
@@ -383,7 +412,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v2"
+  title.Text = "ILLEGAL FLY  v3"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -590,6 +619,7 @@ if RunService.BindToRenderStep then
   bound = pcall(function() RunService:BindToRenderStep("IllegalFlyStep", 2000, step) end)
 end
 if not bound then connect(RunService.RenderStepped, step) end
+connect(RunService.Stepped, onStepped)
 connect(RunService.Heartbeat, onHeartbeat)
 connect(LP.CharacterAdded, function()
   S.keys = {}
@@ -598,4 +628,4 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v2 loaded: press F (or tap FLY) to fly"
+return "Illegal Fly v3 loaded: press F (or tap FLY) to fly"
