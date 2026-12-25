@@ -151,12 +151,12 @@ local function getDodgeModules()
 	if not (dodge and controls and slide and teams) then return false end
 	if type(dodge.HandleInputBegan) ~= "function" or type(controls.CreateInput) ~= "function"
 		or type(controls.IsAvailable) ~= "function" then return false end
-	if #attackEvents == 0 and not connectAttacks() then return false end
+	if #attackEvents == 0 then connectAttacks() end
 	return true
 end
 
 local function dodgeTick()
-	if not (dodgeEnabled or playing) or os.clock() - lastDodge < 0.4 then return end
+	if not (dodgeEnabled or playing) or os.clock() - lastDodge < 0.3 then return end
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -210,15 +210,15 @@ local function dodgeTick()
 			elseif attack.kind == "slide" and distance <= 16 then
 				local age = math.max(0, now - attack.started)
 				local closing = flat(otherRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
-				local t = closing.Magnitude > 0.1 and math.clamp(offset:Dot(closing) / closing:Dot(closing), 0, 0.35) or 0
-				if (offset - closing * t).Magnitude <= 4.5 and (facing >= 0.2 or closing.Magnitude >= 4) then danger = true end
+				local t = closing.Magnitude > 0.1 and math.clamp(offset:Dot(closing) / closing:Dot(closing), 0, 0.45) or 0
+				if (offset - closing * t).Magnitude <= 5.3 and (facing >= 0.2 or closing.Magnitude >= 4) then danger = true end
 				local constants = slide.Constants
 				if type(constants) == "table" and type(slide.GetTravel) == "function" then
 					local first = constants.HitboxDelaySeconds
 					local span = constants.HitboxSeconds
 					if type(first) == "number" and type(span) == "number" and age <= first + span + 0.06 then
 						local beginAt = math.max(age, first)
-						local endAt = math.min(first + span, age + 0.35)
+						local endAt = math.min(first + span, age + 0.45)
 						local box = hitboxes and hitboxes.SlideTackle
 						local radius = 4.5
 						if type(box) == "table" and typeof(box.Size) == "Vector3" then
@@ -320,7 +320,7 @@ local function teamName(character)
 	return nil
 end
 
-local function opposingGoal(character)
+local function opposingGoal(character, lowAim)
 	local mine = teamName(character)
 	if not mine then return nil end
 	local map = workspace:FindFirstChild("Map")
@@ -330,10 +330,12 @@ local function opposingGoal(character)
 	local side = data and data:FindFirstChild(targetSide)
 	local goal = side and side:FindFirstChild("Goal")
 	if not goal then return nil end
-	if goal:IsA("BasePart") then return goal.Position end
+	if goal:IsA("BasePart") then
+		return lowAim and (goal.CFrame * CFrame.new(0, -goal.Size.Y * 0.22, 0)).Position or goal.Position
+	end
 	if goal:IsA("Model") then
-		local cf = goal:GetBoundingBox()
-		return cf.Position
+		local cf, size = goal:GetBoundingBox()
+		return lowAim and (cf * CFrame.new(0, -size.Y * 0.22, 0)).Position or cf.Position
 	end
 	return nil
 end
@@ -451,7 +453,7 @@ local function tryShot(goal)
 	task.delay(0.65, function()
 		if not alive or not playing or token ~= shotToken or not chargingShot then return end
 		local character = player.Character
-		local currentGoal = character and opposingGoal(character) or goal
+		local currentGoal = character and opposingGoal(character, true) or goal
 		local currentCam = workspace.CurrentCamera
 		if currentGoal and currentCam then
 			local eye = currentCam.CFrame.Position
@@ -475,7 +477,7 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 1
 	if not cam or not root then return end
 	local now = os.clock()
 	if (chargingShot and now - shotStarted >= 0.12) or now < shotSnapUntil then
-		local target = opposingGoal(char)
+		local target = opposingGoal(char, true)
 		if target then
 			local eye = cam.CFrame.Position
 			if (target - eye).Magnitude > 0.1 then cam.CFrame = CFrame.lookAt(eye, target) end
@@ -547,6 +549,28 @@ local function playTick()
 		end
 	end
 	playButton.Text = "Auto: " .. mode
+	if not chargingShot then
+		local nowServer = workspace:GetServerTimeNow()
+		for other, attack in pairs(attacks) do
+			local threat = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+			if attack.kind == "slide" and threat and isOpponent(other)
+				and nowServer - attack.seen < 0.65 and other.UserId % 2 == 0 then
+				local offset = flat(root.Position - threat.Position)
+				local velocity = flat(threat.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
+				if offset.Magnitude < 16 and velocity.Magnitude > 2 then
+					local t = math.clamp(offset:Dot(velocity) / velocity:Dot(velocity), 0, 0.45)
+					if t > 0 and (offset - velocity * t).Magnitude < 6 then
+						local side = Vector3.new(-velocity.Z, 0, velocity.X).Unit
+						if side:Dot(offset) < 0 then side = -side end
+						local ok = pcall(controllers.SetMoveCommand, character, side)
+						if ok then moveChar, ownedMove = character, side; autoSprint(true) end
+						playButton.Text = "Auto: EVADE"
+						return
+					end
+				end
+			end
+		end
+	end
 	if chargingShot then stopMoving(); return end
 	local delta = flat(target - root.Position)
 	local stopDistance = teammateHas and 4 or (carrying and 8 or 3)
