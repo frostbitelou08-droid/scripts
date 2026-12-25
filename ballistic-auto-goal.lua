@@ -106,11 +106,31 @@ end
 -- =====================================================================
 --  TEAM / GOAL DETECTION
 -- =====================================================================
+local function goalMouth(object)
+	if not object then return nil end
+	local cf, size
+	if object:IsA("Model") then
+		local ok, a, b = pcall(function() return object:GetBoundingBox() end)
+		if not ok then return nil end
+		cf, size = a, b
+	elseif object:IsA("BasePart") then
+		cf, size = object.CFrame, object.Size
+	else
+		return nil
+	end
+	-- The wider horizontal dimension is the goal width.
+	if size.Z > size.X then
+		cf = cf * CFrame.Angles(0, math.pi / 2, 0)
+		size = Vector3.new(size.Z, size.Y, size.X)
+	end
+	if size.X < 2 or size.Y < 2 then return nil end
+	return { CFrame = cf, Size = size, Position = cf.Position }
+end
+
 local function scanGoals()
-	-- Only use goals belonging to the current map.
 	local t1, t2 = teamHolder("Team1"), teamHolder("Team2")
-	S.goalA = asPart(t1 and t1:FindFirstChild("Goal"))
-	S.goalB = asPart(t2 and t2:FindFirstChild("Goal"))
+	S.goalA = goalMouth(t1 and t1:FindFirstChild("Goal"))
+	S.goalB = goalMouth(t2 and t2:FindFirstChild("Goal"))
 end
 
 local function sideForLabel(label)
@@ -244,8 +264,8 @@ local function pointOn(goal, side)
 		-- Compare the four safely inset corners with the keeper's position.
 		local localKeeper = goal.CFrame:PointToObjectSpace(k.Position)
 		local bestDistance = -1
-		for _, cx in ipairs({-safeW * 0.8, safeW * 0.8}) do
-			for _, cy in ipairs({-safeH * 0.8, safeH * 0.8}) do
+		for _, cx in ipairs({-safeW * 0.55, safeW * 0.55}) do
+			for _, cy in ipairs({-safeH * 0.35, safeH * 0.35}) do
 				local distance = (cx - localKeeper.X)^2 + (cy - localKeeper.Y)^2
 				if distance > bestDistance then
 					bestDistance, x, y = distance, cx, cy
