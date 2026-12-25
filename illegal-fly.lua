@@ -1,5 +1,27 @@
 --[[
-    Illegal Soccer - Fly v19  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v20  (Roblox / Delta executor, MuMu Player)
+
+    v20 (after the v19 SCAN + "in the air the character stays still but can turn"):
+      * ROOT CAUSE of "stays still in the air": the new Roblox character rig is
+        held together by BallSocketConstraints (14 of them) + AnimationConstraints.
+        Writing only root.CFrame moved the ROOT PART while the body parts stayed
+        where they were, so physics snapped the root straight back to the body
+        (v19 scan: rootPos 29.9,1.97,40.0 vs netPos 202,9,301 = 313 studs apart,
+        rootFights=4405, and the root sat 2 studs sunk in the floor). The body
+        still turned because the rotation went through the joints.
+        NOW: writeRoot() move the WHOLE character with model:PivotTo(delta) (falls
+        back to root.CFrame), so the rig and the root travel together.
+      * The game's controller was still being FED our flight direction every frame
+        (SetMoveCommand), which is what kept turning/steering the body. In local
+        drive mode the controller now only ever get ZERO.
+      * Runaway guard: if the root stay > 4 studs from the stream for 0.4 s, the
+        stream re-anchor onto the root instead of marching on alone (no more
+        313-stud drift, no more teleport-back loops).
+      * SPEED: the user saw the pull-back only above a certain stream speed. The
+        stream now start at 20/s (was 45) and AUTO-SLOW itself (x0.8, floor 6)
+        whenever server corrections arrive - so it settle at the fastest speed
+        the server actually accept instead of fighting it.
+
 
     v19 (after the v18 SCAN: main SAW the alt move but late + glitchy):
       * v18 scan: mode=POS (the position-only packet the server accepted), srvApplied=8
@@ -260,7 +282,7 @@ local S = {
   holdUp = false, holdDown = false,
   gentle = false, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
-  netPos = nil, netLast = 0, netMax = 45, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
+  netPos = nil, netLast = 0, netMax = 20, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
   pktMode = "AUTO", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
   patchSt = nil, standOff = nil, floorTick = 0, camOff = nil,
   lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
@@ -492,7 +514,20 @@ local function writeRoot(withCf, withVel)
       if ok then cfNew = res end
     end
     if root.Anchored then pcall(function() root.Anchored = false end) end
-    if cfNew then pcall(function() root.CFrame = cfNew end) end
+    if cfNew then
+      -- v20: the rig is held together by BallSocketConstraints - setting only the
+      -- root.CFrame left the body behind and physics pulled the root back. Move the
+      -- whole character model through the pivot instead.
+      local charM = root.Parent
+      local moved = false
+      if charM and type(charM.PivotTo) == "function" and type(charM.GetPivot) == "function" then
+        moved = pcall(function()
+          local delta = cfNew * root.CFrame:Inverse()
+          charM:PivotTo(delta * charM:GetPivot())
+        end)
+      end
+      if not moved then pcall(function() root.CFrame = cfNew end) end
+    end
   end
   if withVel ~= false then
     local v = S.vel or ZERO
@@ -639,7 +674,7 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v18 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d %s",
+      S.diag.Text = string.format("v20 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d %s",
         S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 45, S.srvCorr, S.tpCount or 0, S.bufPatched,
         S.pktMode or "FULL")
     else
@@ -842,6 +877,31 @@ local function step(dt)
       S.netReverts += 1
       if gap > (S.maxGap or 0) then S.maxGap = gap end
     end
+    -- v20 runaway guard: the local root did not follow the stream for 0.4 s ->
+    -- re-anchor the stream onto the root instead of flying off alone.
+    if gap > 4 then S.lockT = (S.lockT or 0) + dt else S.lockT = 0 end
+    if (S.lockT or 0) > 0.4 then
+      S.lockT = 0
+      S.tpCount = (S.tpCount or 0) + 1
+      S.pos = root.Position
+      S.netPos = root.Position
+      S.vel = ZERO
+      S.netLast = now
+      S.floorTick = 0
+    end
+  end
+  -- v20: the server pull us back only above a certain speed (user test). Every 1.5 s
+  -- look at whether new corrections arrived; if they did, slow the stream x0.8.
+  if now - (S.adaptAt or 0) > 1.5 then
+    S.adaptAt = now
+    local c = S.srvCorr or 0
+    if (S.adaptCorr or 0) ~= c then
+      S.adaptCorr = c
+      if (S.netMax or 45) > 6 then
+        S.netMax = math.max(6, (S.netMax or 45) * 0.8)
+        S.adaptCut = (S.adaptCut or 0) + 1
+      end
+    end
   end
   if S.srvPos and S.netPos and S.srvSeq ~= S.srvUse and (now - (S.srvAt or 0)) < 0.4 then
     -- horizontal only - a server that still pin the y to the ground must not undo our climb
@@ -926,10 +986,8 @@ local function step(dt)
         pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
       end
     end
-    local ctrlM = getControllers()
-    if ctrlM and type(ctrlM.SetMoveCommand) == "function" then
-      pcall(ctrlM.SetMoveCommand, root.Parent, targetVel.Magnitude > 0.3 and targetVel.Unit or ZERO)
-    end
+    -- v20: do NOT feed the (suspended) game controller our direction - it was what
+    -- kept steering / turning the body while the root stayed pinned to the floor.
   end
   -- v11: the game can re-attach its controller; keep it suspended while we fly
   if (not S.gentle) and now - (S.suspAt or 0) > 0.5 then
@@ -1933,7 +1991,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v19 SCAN ===")
+  add("=== ILLEGAL FLY v20 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -2032,11 +2090,11 @@ local function doScan()
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
   add("v18 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
-    add("PATCHST v19: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
+    add("PATCHST v20: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v19: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried))
+    add("STREAM v20: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -2373,13 +2431,13 @@ local function buildUi()
 
   local netMinus = mkBtn(f, "NET -", 8, 384, 66, 30, 12)
   netMinus.MouseButton1Click:Connect(function()
-    S.netMax = math.max(4, (S.netMax or 45) - 8)
+    S.netMax = math.max(4, (S.netMax or 20) - 8); S.adaptCut = 0
     S.netLast = os.clock()
     if refreshUi then refreshUi() end
   end)
   local netPlus = mkBtn(f, "NET +", 80, 384, 66, 30, 12)
   netPlus.MouseButton1Click:Connect(function()
-    S.netMax = math.min(140, (S.netMax or 45) + 8)
+    S.netMax = math.min(140, (S.netMax or 20) + 8); S.adaptCut = 0
     S.netLast = os.clock()
     if refreshUi then refreshUi() end
   end)
@@ -2472,7 +2530,7 @@ local function buildUi()
       else S.airBtn.Text = "PKT: OFF  (game packet untouched)" end
       S.airBtn.BackgroundColor3 = (S.pktMode == "AUTO" or S.pktMode == "FULL") and COL_ON or COL_OFF
     end
-    if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 45) + 0.5)) end
+    if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 20) + 0.5)) end
     if S.spdLabel then S.spdLabel.Text = string.format("SPD %d", math.floor(S.speed + 0.5)) end
     if S.smLabel then S.smLabel.Text = string.format("SM %d", math.floor(S.smooth + 0.5)) end
   end
@@ -2547,7 +2605,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v19 loaded: press F (or tap FLY) - stream 45/s, lag-tolerant corrections, PKT AUTO (pos always, air state once airborne); PKT button: AUTO / FULL / POS / OFF"
+return "Illegal Fly v20 loaded: press F (or tap FLY) - whole-rig PivotTo drive, stream 20/s + auto-slow"
 
 
 
