@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "16"
+versionBox.Text = "17"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -773,7 +773,7 @@ local function saferShotRun(character, root, goal)
 end
 
 local function tryShot(goal, directShot, useLob)
-	if chargingShot or shotHeld or os.clock() < nextShot or os.clock() - lastDodge < 0.6 then return false end
+	if chargingShot or shotHeld or os.clock() < nextShot or (not useLob and os.clock() - lastDodge < 0.6) then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
 		if ok and active then return false end
@@ -819,6 +819,15 @@ local function tryShot(goal, directShot, useLob)
 			contestJump(humanoid, true, 0.176)
 			task.wait(0.05)
 			if not valid() then return end
+		end
+		if useLob then
+			local currentCamera = workspace.CurrentCamera
+			if currentCamera and shotAimTarget then
+				local eye = currentCamera.CFrame.Position
+				if (shotAimTarget - eye).Magnitude > 0.1 then
+					currentCamera.CFrame = CFrame.lookAt(eye, shotAimTarget)
+				end
+			end
 		end
 		local pressed = false
 		shotKeyCode = useLob and 0x46 or 0x4F
@@ -956,6 +965,17 @@ local function playTick()
 		local keeperClose, keeperDiving, keeperInLane = false, false, false
 		local keeperDistance = math.huge
 		local keeperRootPart = nil
+		local opposingNearGoal = false
+		local uncertainTeamNearGoal = false
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= player and other.Character then
+				local rival = other.Character:FindFirstChild("HumanoidRootPart")
+				if rival and flat(rival.Position - goal).Magnitude < 32 then
+					if isOpponent(other) then opposingNearGoal = true
+					elseif not player.Team or not other.Team then uncertainTeamNearGoal = true end
+				end
+			end
+		end
 		for _, other in ipairs(Players:GetPlayers()) do
 			local c = other.Character
 			if c and isOpponent(other) and isGoalkeeper(other) then
@@ -990,7 +1010,15 @@ local function playTick()
 			end
 		end
 		local verifiedGoalkeeperState = matchSettings and type(matchSettings.IsGoalkeeperCharacter) == "function"
-		local urgentLob = verifiedGoalkeeperState and (keeperDiving or not keeperRootPart)
+		local missedDive = false
+		if keeperDiving and keeperRootPart and keeperDistance > 12 then
+			local keeperToPlayer = flat(root.Position - keeperRootPart.Position)
+			local keeperVelocity = flat(keeperRootPart.AssemblyLinearVelocity)
+			local towardPlayer = keeperToPlayer.Magnitude > 0.1 and keeperVelocity:Dot(keeperToPlayer.Unit) or 0
+			missedDive = towardPlayer < 1 or math.abs(keeperRootPart.CFrame.UpVector.Y) < 0.45
+		end
+		local vacantGoal = verifiedGoalkeeperState and not keeperRootPart and not opposingNearGoal and not uncertainTeamNearGoal
+		local urgentLob = missedDive or vacantGoal
 		local shotTarget, shotClearance, cornerScore = nil, -math.huge, -math.huge
 		if goalFrame and goalSize and (urgentLob or (goalVector.Magnitude >= 30 and goalVector.Magnitude <= 82 and goodAngle and not keeperClose)) then
 			for _, corner in ipairs({{-1,1},{1,1},{-1,-1},{1,-1}}) do
@@ -1015,8 +1043,8 @@ local function playTick()
 			end
 		end
 		local useLob = shotTarget and urgentLob
-		local keeperAway = not keeperRootPart or flat(keeperRootPart.Position - goal).Magnitude > 32
-		local openGoal = shotTarget and keeperAway and shotClearance >= 5
+		local keeperAway = keeperRootPart and flat(keeperRootPart.Position - goal).Magnitude > 32
+		local openGoal = shotTarget and (keeperAway or vacantGoal) and not opposingNearGoal and not uncertainTeamNearGoal and shotClearance >= 7
 		local directShot = useLob or openGoal
 		local flickSafe = shotTarget and not keeperDiving and not keeperClose and goalVector.Magnitude >= 48 and shotClearance >= 4
 		local away = flat(root.Position - goal)
@@ -1048,7 +1076,7 @@ local function playTick()
 			-- Move toward the center rather than continue along the sideline.
 			local towardCenter = flat(goal - root.Position)
 			if towardCenter.Magnitude > 0.1 then
-				target = root.Position + towardCenter.Unit * math.min(14, math.max(3, towardCenter.Magnitude - 48))
+				target = root.Position + towardCenter.Unit * math.min(14, math.max(5, towardCenter.Magnitude - 38))
 				mode = "FIND ANGLE"
 			end
 		end
@@ -1089,8 +1117,8 @@ local function playTick()
 					local lateral = Vector3.new(-axis.Z, 0, axis.X)
 					local sideDist = math.abs(offset:Dot(lateral))
 					local width = goalSize and goalSize.X or 20
-					if depth < 18 and sideDist > math.max(8, width * 0.4) then
-						local escape = goal - axis * 35
+					if depth < 9 and sideDist > math.max(8, width * 0.4) then
+						local escape = goal - axis * 26
 						target = Vector3.new(escape.X, root.Position.Y, escape.Z)
 						mode = "LEAVE GOAL SIDE"
 					end
