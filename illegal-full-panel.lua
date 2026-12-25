@@ -514,9 +514,11 @@ local function tryShot(goal)
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
 	if cam then shotCameraFov = cam.FieldOfView end
-	humanoid.Jump = true
 	task.delay(0.05, releaseFlick)
-	task.delay(0.08, function()
+	task.delay(0.10, function()
+		if alive and playing and token == shotToken and chargingShot and player.Character == character and humanoid.Health > 0 then humanoid.Jump = true end
+	end)
+	task.delay(0.12, function()
 		if not alive or not playing or token ~= shotToken or not chargingShot then return end
 		local ok = false
 		if type(keypress) == "function" and type(keyrelease) == "function" then
@@ -528,7 +530,7 @@ local function tryShot(goal)
 		end
 		if not ok then finishShotVisual(); nextShot = os.clock() + 1; return end
 		shotHeld = true
-		task.delay(0.65, function()
+		task.delay(0.40, function()
 			if not alive or not playing or token ~= shotToken or not chargingShot then return end
 			local currentChar = player.Character
 			local currentGoal = currentChar and opposingGoal(currentChar, true) or goal
@@ -664,7 +666,15 @@ local function playTick()
 			end
 		end
 	end
-	if chargingShot then stopMoving(); return end
+	if chargingShot then
+		local toward = flat(goal - root.Position)
+		if toward.Magnitude > 0.1 then
+			local direction = toward.Unit
+			local ok = pcall(controllers.SetMoveCommand, character, direction)
+			if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
+		end
+		return
+	end
 	local delta = flat(target - root.Position)
 	local stopDistance = teammateHas and 4 or (carrying and 8 or 3)
 	if delta.Magnitude <= stopDistance then stopMoving(); return end
@@ -695,7 +705,7 @@ local function playTick()
 		elseif age < 0.75 then feint = -feintSide * 0.9 end
 	end
 	local bestDirection, bestScore = desired, -math.huge
-	for _, angle in ipairs({0, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45}) do
+	for _, angle in ipairs({0, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45, 2.1, -2.1, math.pi}) do
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * 5
@@ -755,7 +765,7 @@ dodgeButton.Activated:Connect(function()
 	end
 end)
 local function reapplyMove()
-	if not alive or not playing or chargingShot or not moveChar or not moveChar.Parent or not ownedMove then return end
+	if not alive or not playing or not moveChar or not moveChar.Parent or not ownedMove then return end
 	if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A)
 		or UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.D) then return end
 	if dodge and type(dodge.IsDribbling) == "function" then
