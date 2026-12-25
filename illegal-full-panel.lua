@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "20"
+versionBox.Text = "21"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -555,6 +555,9 @@ local flickBackDirection
 local shotRunDirection
 local shotFinalizing = false
 local shotIsLob = false
+local shotIsCurve = false
+local curveHeld, curveMethod = false, nil
+local curveDirection, curveSweepUntil = 1, 0
 local shotPhase = "idle"
 local shotProtocolUntil = 0
 local lastPickupJump = -100
@@ -582,6 +585,15 @@ local function releaseFlick()
 end
 local cameraConnection
 
+local function releaseCurve()
+	if not curveHeld then return end
+	if curveMethod == "executor" then pcall(keyrelease, 0x4C)
+	elseif curveMethod == "virtual" and vimOk and vim then
+		pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.L, false, game) end)
+	end
+	curveHeld, curveMethod, curveSweepUntil = false, nil, 0
+end
+
 local function finishShotVisual()
 	if lobPowerRestore then
 		if env.GoalSnipe == lobPowerRestore.instance then lobPowerRestore.instance.powerOn = lobPowerRestore.value end
@@ -589,9 +601,11 @@ local function finishShotVisual()
 	end
 	releaseFlick()
 	releaseMouse()
+	releaseCurve()
 	chargingShot = false
 	shotPhase = "idle"
 	shotIsLob = false
+	shotIsCurve = false
 	shotRunDirection = nil
 	flickBackDirection = nil
 	local cam = workspace.CurrentCamera
@@ -837,7 +851,7 @@ local function goalSideEscape(character, root, goal, goalSize)
 	return nil
 end
 
-local function tryShot(goal, directShot, useLob)
+local function tryShot(goal, directShot, useLob, useCurve)
 	if chargingShot or shotHeld or os.clock() < nextShot or (not useLob and os.clock() - lastDodge < 0.6) then return false end
 	if dodge and type(dodge.IsDribbling) == "function" then
 		local ok, active = pcall(dodge.IsDribbling)
@@ -858,6 +872,7 @@ local function tryShot(goal, directShot, useLob)
 	chargingShot = true
 	shotFinalizing = false
 	shotIsLob = useLob == true
+	shotIsCurve = useCurve == true
 	shotPhase = directShot and "charge" or "flick"
 	shotStarted = os.clock()
 	local cam = workspace.CurrentCamera
@@ -904,6 +919,32 @@ local function tryShot(goal, directShot, useLob)
 			lobPowerRestore = {instance = env.GoalSnipe, value = env.GoalSnipe.powerOn}
 			env.GoalSnipe.powerOn = false
 		end
+		if useCurve then
+			local camera = workspace.CurrentCamera
+			local goalCenter = character and opposingGoal(character)
+			if camera and goalCenter and shotAimTarget then
+				local targetScreen = camera:WorldToViewportPoint(shotAimTarget)
+				local centerScreen = camera:WorldToViewportPoint(goalCenter)
+				curveDirection = targetScreen.X >= centerScreen.X and 1 or -1
+			end
+			local curveOk = false
+			if type(keypress) == "function" and type(keyrelease) == "function" then
+				curveOk = pcall(keypress, 0x4C)
+				if curveOk then curveMethod = "executor" end
+			elseif vimOk and vim then
+				curveOk = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.L, false, game) end)
+				if curveOk then curveMethod = "virtual" end
+			end
+			if not curveOk then
+				finishShotVisual()
+				playButton.Text = "Auto: curve key unavailable"
+				nextShot = os.clock() + 1
+				return
+			end
+			curveHeld = true
+			task.wait(0.05)
+			if not valid() then return end
+		end
 		local pressed = false
 		shotKeyCode = useLob and 0x46 or 0x4F
 		shotVirtualKey = useLob and Enum.KeyCode.F or Enum.KeyCode.O
@@ -919,13 +960,14 @@ local function tryShot(goal, directShot, useLob)
 		shotHeld = true
 		shotPhase = "charge"
 		shotStarted = os.clock()
-		local holdTime = 0.85
+		if useCurve then curveSweepUntil = shotStarted + 0.3 end
+		local holdTime = useCurve and 0.52 or 0.85
 		if useLob then
 			local r = character:FindFirstChild("HumanoidRootPart")
 			local distance = r and shotAimTarget and flat(shotAimTarget - r.Position).Magnitude or 58
 			holdTime = math.clamp(0.18 + distance * 0.0055, 0.22, 1.0)
 		end
-		local snapLead = useLob and 0.1 or 0.5
+		local snapLead = (useLob or useCurve) and 0.1 or 0.5
 		task.wait(math.max(0.05, holdTime - snapLead))
 		if not valid() then return end
 		shotFinalizing = true
@@ -958,7 +1000,17 @@ RunService:BindToRenderStep(cameraBindName, Enum.RenderPriority.Camera.Value + 2
 	local eye = camera.CFrame.Position
 	if (target - eye).Magnitude < 0.1 then return end
 	local aim = CFrame.lookAt(eye, target)
-	if shotPhase == "charge" and not shotIsLob then
+	if shotPhase == "charge" and shotIsCurve and curveHeld and os.clock() < curveSweepUntil then
+		local moved = false
+		if type(mousemoverel) == "function" then moved = pcall(mousemoverel, curveDirection * 4, 0) end
+		if not moved and vimOk and vim then
+			pcall(function()
+				local pos = UIS:GetMouseLocation()
+				vim:SendMouseMoveEvent(pos.X + curveDirection * 4, pos.Y, game)
+			end)
+		end
+	end
+	if shotPhase == "charge" and not shotIsLob and not shotIsCurve then
 		local t = math.clamp((os.clock() - shotStarted) / 0.35, 0, 1)
 		camera.CFrame = aim * CFrame.Angles(0, t * math.pi * 4, math.sin(t * math.pi * 4) * 0.35)
 	else
@@ -1112,7 +1164,7 @@ local function playTick()
 		local shotTarget, shotClearance, cornerScore = nil, -math.huge, -math.huge
 		if goalFrame and goalSize and goodAngle and goalVector.Magnitude <= 65 and (urgentLob or (goalVector.Magnitude >= 30 and not keeperClose)) then
 			for _, corner in ipairs({{-1,1},{1,1},{-1,-1},{1,-1}}) do
-				local point = (goalFrame * CFrame.new(goalSize.X * 0.23 * corner[1], goalSize.Y * 0.18 * corner[2], 0)).Position
+				local point = (goalFrame * CFrame.new(goalSize.X * 0.20 * corner[1], goalSize.Y * 0.14 * corner[2], 0)).Position
 				local lane = flat(point - root.Position)
 				local clearance = math.huge
 				if lane.Magnitude > 0.1 then
@@ -1132,7 +1184,8 @@ local function playTick()
 				end
 			end
 		end
-		local useLob = shotTarget and urgentLob
+		local useLob = false
+		local useCurve = shotTarget and urgentLob
 		local keeperAway = keeperRootPart and flat(keeperRootPart.Position - goal).Magnitude > 32
 		local openGoal = shotTarget and (keeperAway or vacantGoal) and not opposingNearGoal and not uncertainTeamNearGoal and shotClearance >= 7
 		local nearestDefender = math.huge
@@ -1149,7 +1202,7 @@ local function playTick()
 				if distance < safetyRange or predicted < safetyRange then flickThreat = true end
 			end
 		end
-		local directShot = useLob or openGoal or (shotTarget and flickThreat and shotClearance >= 7 and goalVector.Magnitude <= 55)
+		local directShot = useCurve or openGoal or (shotTarget and flickThreat and shotClearance >= 7 and goalVector.Magnitude <= 55)
 		local heldFor = possessionSince > 0 and os.clock() - possessionSince or 0
 		local pressured = nearestDefender < 25
 		local requiredClearance = (pressured or heldFor > 2.5) and 4 or 6
@@ -1157,14 +1210,14 @@ local function playTick()
 		local flickSafe = shotTarget and not keeperDiving and not keeperClose and not flickThreat
 			and goalVector.Magnitude >= 48 and shotClearance >= requiredClearance
 		if not makeWay and not sideEscapeTarget and shotTarget and readyToShoot and (directShot or flickSafe) and not chargingShot then
-			if tryShot(shotTarget, directShot, useLob) then
+			if tryShot(shotTarget, directShot, useLob, useCurve) then
 				local direction = flickBackDirection or saferShotRun(character, root, goal)
 				shotRunDirection = direction
 				if direction then
 					local ok = pcall(controllers.SetMoveCommand, character, direction)
 					if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
 				end
-				playButton.Text = useLob and "Auto: LOB" or (directShot and "Auto: SHOOT" or "Auto: FLICK")
+				playButton.Text = useCurve and "Auto: CURVE" or (directShot and "Auto: SHOOT" or "Auto: FLICK")
 				return
 			else
 				mode = "NO SHOT CONTROL"
