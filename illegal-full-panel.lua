@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "18"
+versionBox.Text = "19"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -92,6 +92,7 @@ local dodgeEnabled, dodge, controls, slide, teams, hitboxes, attackConnection = 
 local attackEvents, attacks, passCharges = {}, {}, {}
 local lastDodge = 0
 local pickupGuardUntil, lastPickupServerTime, previousBallOwner = 0, 0, nil
+local possessionSince = 0
 local prepareForSlideDodge
 
 local function getModule(path)
@@ -787,11 +788,6 @@ local function tryShot(goal, directShot, useLob)
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	if not humanoid or not root then return false end
-	if not directShot then
-		local away = flat(root.Position - goal)
-		if away.Magnitude < 0.1 or flat(root.AssemblyLinearVelocity):Dot(away.Unit) < 1 then return false end
-		flickBackDirection = away.Unit
-	end
 	shotToken += 1
 	local token = shotToken
 	shotAimTarget = goal
@@ -908,9 +904,8 @@ local function playTick()
 	if not goal then stopMoving(); playButton.Text = "Auto: waiting for team"; return end
 	if chargingShot then
 		local direction = saferShotRun(character, root, goal)
-		if shotPhase == "flick" and flickBackDirection then direction = flickBackDirection end
 		local owner, ball, known = ballInfo()
-		if shotPhase ~= "flick" and known and not owner and ball then
+		if known and not owner and ball then
 			local towardBall = flat(ball - root.Position)
 			if towardBall.Magnitude > 1.5 and towardBall.Magnitude < 24 then
 				local blended = towardBall.Unit * 0.8 + (direction or towardBall.Unit) * 0.2
@@ -918,7 +913,7 @@ local function playTick()
 			end
 		end
 		if direction then
-			if shotRunDirection and shotPhase ~= "flick" then
+			if shotRunDirection then
 				local smooth = shotRunDirection:Lerp(direction, 0.15)
 				if smooth.Magnitude > 0.01 then direction = smooth.Unit end
 			end
@@ -1061,13 +1056,29 @@ local function playTick()
 		local keeperAway = keeperRootPart and flat(keeperRootPart.Position - goal).Magnitude > 32
 		local openGoal = shotTarget and (keeperAway or vacantGoal) and not opposingNearGoal and not uncertainTeamNearGoal and shotClearance >= 7
 		local directShot = useLob or openGoal
-		local flickSafe = shotTarget and not keeperDiving and not keeperClose and goalVector.Magnitude >= 48 and shotClearance >= 4
-		local away = flat(root.Position - goal)
-		local backing = away.Magnitude > 0.1 and flat(root.AssemblyLinearVelocity):Dot(away.Unit) >= 1
-		local prepareBack = not makeWay and flickSafe and not directShot and not backing
-		if not makeWay and shotTarget and (directShot or (flickSafe and backing)) and not chargingShot then
+		local nearestDefender = math.huge
+		local flickThreat = false
+		for _, opponent in ipairs(Players:GetPlayers()) do
+			local rival = opponent.Character and opponent.Character:FindFirstChild("HumanoidRootPart")
+			if rival and isOpponent(opponent) then
+				local offset = flat(rival.Position - root.Position)
+				local distance = offset.Magnitude
+				nearestDefender = math.min(nearestDefender, distance)
+				local velocity = flat(rival.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
+				local predicted = (offset + velocity * 0.8).Magnitude
+				local safetyRange = isGoalkeeper(opponent) and 27 or 20
+				if distance < safetyRange or predicted < safetyRange then flickThreat = true end
+			end
+		end
+		local heldFor = possessionSince > 0 and os.clock() - possessionSince or 0
+		local pressured = nearestDefender < 25
+		local requiredClearance = (pressured or heldFor > 2.5) and 4 or 6
+		local readyToShoot = urgentLob or (heldFor >= (pressured and 0.35 or 0.9) and goodAngle and shotClearance >= requiredClearance)
+		local flickSafe = shotTarget and not keeperDiving and not keeperClose and not flickThreat
+			and goalVector.Magnitude >= 48 and shotClearance >= requiredClearance
+		if not makeWay and shotTarget and readyToShoot and (directShot or flickSafe) and not chargingShot then
 			if tryShot(shotTarget, directShot, useLob) then
-				local direction = flickBackDirection or saferShotRun(character, root, goal)
+				local direction = saferShotRun(character, root, goal)
 				shotRunDirection = direction
 				if direction then
 					local ok = pcall(controllers.SetMoveCommand, character, direction)
@@ -1081,10 +1092,7 @@ local function playTick()
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
 		end
-		if prepareBack then
-			target = root.Position - forward * 12
-			mode = "BACK FOR FLICK"
-		elseif (goalVector.Magnitude < 48 or keeperClose) and not keeperDiving and not chargingShot then
+		if (goalVector.Magnitude < 48 or keeperClose) and not keeperDiving and not chargingShot then
 			target = root.Position - forward * 14
 			mode = "MAKE SPACE"
 		elseif not goodAngle and goalVector.Magnitude < 85 and goalFrame then
@@ -1518,6 +1526,7 @@ attackConnection = RunService.Heartbeat:Connect(function()
 			if ok then
 				if owner == player.UserId and previousBallOwner ~= player.UserId then
 					pickupGuardUntil = os.clock() + 0.15
+					possessionSince = os.clock()
 
 					lastPickupServerTime = workspace:GetServerTimeNow()
 				end
