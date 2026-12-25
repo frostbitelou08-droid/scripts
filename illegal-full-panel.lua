@@ -329,14 +329,14 @@ end
 local renderer, shootClient, tackleInput
 local lastTackle, nextShot, shotToken = 0, 0, 0
 local chargingShot, shotInput, shotCameraFov = false, nil, nil
-local mouseHeld, mouseMethod = false, nil
+local shotHeld, shotMethod = false, nil
 local function releaseMouse()
-	if not mouseHeld then return end
-	if mouseMethod == "executor" then pcall(mouserelease, 1)
-	elseif mouseMethod == "virtual" and vimOk and vim then
-		pcall(function() vim:SendMouseButtonEvent(0, 0, 0, false, game, 0) end)
+	if not shotHeld then return end
+	if shotMethod == "executor" then pcall(keyrelease, 0x4F)
+	elseif shotMethod == "virtual" and vimOk and vim then
+		pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.O, false, game) end)
 	end
-	mouseHeld, mouseMethod = false, nil
+	shotHeld, shotMethod = false, nil
 end
 local cameraConnection
 
@@ -407,15 +407,15 @@ end
 local function tryShot(goal)
 	if chargingShot or os.clock() < nextShot then return false end
 	local pressed = false
-	if type(mousepress) == "function" and type(mouserelease) == "function" then
-		pressed = pcall(mousepress, 1)
-		if pressed then mouseMethod = "executor" end
+	if type(keypress) == "function" and type(keyrelease) == "function" then
+		pressed = pcall(keypress, 0x4F)
+		if pressed then shotMethod = "executor" end
 	elseif vimOk and vim then
-		pressed = pcall(function() vim:SendMouseButtonEvent(0, 0, 0, true, game, 0) end)
-		if pressed then mouseMethod = "virtual" end
+		pressed = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.O, false, game) end)
+		if pressed then shotMethod = "virtual" end
 	end
 	if not pressed then return false end
-	mouseHeld = true
+	shotHeld = true
 	shotToken += 1
 	local token = shotToken
 	chargingShot = true
