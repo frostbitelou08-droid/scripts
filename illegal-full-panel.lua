@@ -806,22 +806,29 @@ local function playTick()
 		dodgeCooling = ok and cooling == true
 	end
 	local passive = carrying and dodgeCooling and nearest < 15
-	if carrying and nearest < 16 and not passive and now >= nextFeint then
+	if carrying and nearest < 19 and not passive and now >= nextFeint then
 		feintStart, nextFeint = now, now + 2.2 + math.random() * 0.8
 		feintSide = math.random(0, 1) == 0 and -1 or 1
 	end
 	local feint = 0
-	if carrying and not passive and nearest < 18 and feintStart > 0 then
+	if carrying and not passive and nearest < 20 and feintStart > 0 then
 		local age = now - feintStart
-		if age < 0.25 then feint = feintSide * 0.7
-		elseif age < 0.75 then feint = -feintSide * 0.9 end
+		if age < 0.18 then feint = feintSide * 0.8
+		elseif age < 0.60 then feint = -feintSide * 1.1 end
 	end
 	local bestDirection, bestScore = desired, -math.huge
-	for _, angle in ipairs({0, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45, 2.1, -2.1, math.pi}) do
+	local weave = 0
+	if carrying and not passive and delta.Magnitude > 18 then
+		weave = math.sin(now * 3.2) >= 0 and 0.22 or -0.22
+	end
+	for _, angle in ipairs({0, 0.22, -0.22, 0.45, -0.45, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45, 2.1, -2.1, math.pi}) do
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * (passive and 1.5 or 5)
-		if carrying then score += feint * angle * 4 end
+		if carrying then
+			score += feint * angle * 4
+			if weave ~= 0 then score -= math.abs(angle - weave) * 1.1 end
+		end
 		for _, other in ipairs(Players:GetPlayers()) do
 			if isOpponent(other) and not (enemyHas and other == holder) then
 				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
