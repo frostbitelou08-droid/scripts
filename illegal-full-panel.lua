@@ -23,7 +23,7 @@ versionBox.Position = UDim2.new(0, 0, 0, -35)
 versionBox.BackgroundColor3 = Color3.fromRGB(48, 55, 72)
 versionBox.TextColor3 = Color3.new(1, 1, 1)
 versionBox.TextSize = 20
-versionBox.Text = "10"
+versionBox.Text = "11"
 versionBox.Parent = panel
 Instance.new("UICorner", versionBox)
 
@@ -804,6 +804,14 @@ local function tryShot(goal, directShot, useLob)
 			contestJump(humanoid, true, 0.176)
 			task.wait(0.05)
 			if not valid() then return end
+			local deadline = os.clock() + 0.3
+			while valid() and humanoid.FloorMaterial ~= Enum.Material.Air and os.clock() < deadline do task.wait() end
+			if not valid() then return end
+			if humanoid.FloorMaterial ~= Enum.Material.Air then
+				finishShotVisual()
+				nextShot = os.clock() + 1
+				return
+			end
 		end
 		local pressed = false
 		shotKeyCode = useLob and 0x46 or 0x4F
@@ -932,8 +940,8 @@ local function playTick()
 		local goodAngle = true
 		if goalFrame and goalSize then
 			local localPos = goalFrame:PointToObjectSpace(root.Position)
-			local sideLimit = math.max(2, goalSize.X * 0.5 - 1) + math.max(0, math.abs(localPos.Z) - 8) * 0.4
-			goodAngle = math.abs(localPos.X) <= sideLimit and math.abs(localPos.Z) >= 2
+			local sideLimit = math.max(8, math.abs(localPos.Z) * 0.35)
+			goodAngle = math.abs(localPos.X) <= sideLimit and math.abs(localPos.Z) >= 20
 		end
 		local keeperClose, keeperDiving, keeperInLane, keeperRoot = false, false, false, nil
 		for _, other in ipairs(Players:GetPlayers()) do
@@ -965,7 +973,7 @@ local function playTick()
 			end
 		end
 		local shotTarget, shotClearance = nil, -math.huge
-		if goalVector.Magnitude >= 18 and goalVector.Magnitude <= 82 and goodAngle and goalFrame and goalSize then
+		if goalVector.Magnitude >= 42 and goalVector.Magnitude <= 70 and goodAngle and goalFrame and goalSize then
 			for _, side in ipairs({0}) do
 				local point = (goalFrame * CFrame.new(goalSize.X * side, goalSize.Y * 0.14, 0)).Position
 				local lane = flat(point - root.Position)
@@ -991,19 +999,17 @@ local function playTick()
 		local keeperSpeed = keeperRoot and math.max(16, flat(keeperRoot.AssemblyLinearVelocity).Magnitude) or 0
 		local flickRisk = keeperRoot and not keeperDiving and keeperDist < (keeperSpeed * 1.5 + 13)
 		local keeperAway = not keeperRoot or keeperGoalDist > 32
-		local openShot = shotTarget and shotClearance >= 3.5 and (keeperAway or keeperDiving or not keeperClose)
-		local useLob = shotTarget and keeperDiving and keeperDist >= 12
+		local openShot = shotTarget and shotClearance >= 6 and (keeperAway or keeperDiving or not keeperClose)
 		local safeFlick = shotTarget and not flickRisk and not keeperClose and goalVector.Magnitude >= 42
-		local directShot = useLob or (openShot and not safeFlick)
-		if shotTarget and (openShot or useLob) and (directShot or safeFlick) and not chargingShot then
-			if tryShot(shotTarget, directShot, useLob) then
+		if openShot and safeFlick and not chargingShot then
+			if tryShot(shotTarget, false, false) then
 				local direction = saferShotRun(character, root, goal)
 				shotRunDirection = direction
 				if direction then
 					local ok = pcall(controllers.SetMoveCommand, character, direction)
 					if ok then moveChar, ownedMove = character, direction; autoSprint(true) end
 				end
-				playButton.Text = useLob and "Auto: LOB" or (directShot and "Auto: SHOOT" or "Auto: FLICK")
+				playButton.Text = "Auto: FLICK"
 				return
 			else
 				mode = "NO SHOT CONTROL"
@@ -1011,26 +1017,20 @@ local function playTick()
 		elseif not goodAngle then
 			mode = "FIND ANGLE"
 		end
-		if keeperRoot and not keeperDiving and (flickRisk or keeperClose or not openShot) and not chargingShot then
-			local side = Vector3.new(-forward.Z, 0, forward.X)
-			local keeperOffset = flat(keeperRoot.Position - root.Position)
-			if side:Dot(keeperOffset) > 0 then side = -side end
-			local advance = keeperClose and -forward * 0.35 or forward * 0.7
-			local move = (side * 0.8 + advance).Unit
-			-- Avoid carrying the juke toward the outside of the goal.
-			if goalFrame and goalSize then
-				local here = goalFrame:PointToObjectSpace(root.Position)
-				local nextPos = goalFrame:PointToObjectSpace(root.Position + move * 15)
-				local limit = math.max(goalSize.X * 0.65, 12)
-				if math.abs(nextPos.X) > limit and math.abs(nextPos.X) > math.abs(here.X) then
-					move = (-side * 0.65 + advance).Unit
-				end
+		if not chargingShot and goalFrame and goalSize then
+			local localPos = goalFrame:PointToObjectSpace(root.Position)
+			local sideLimit = math.max(8, math.abs(localPos.Z) * 0.35)
+			if math.abs(localPos.X) > sideLimit or keeperClose or goalVector.Magnitude < 42 then
+				local sideSign = localPos.Z >= 0 and 1 or -1
+				local frontDistance = math.clamp(math.abs(localPos.Z), 48, 60)
+				local front = (goalFrame * CFrame.new(0, localPos.Y, sideSign * frontDistance)).Position
+				target = Vector3.new(front.X, root.Position.Y, front.Z)
+				mode = "FIND FRONT ANGLE"
+			elseif not openShot or flickRisk then
+				local retreat = flat(root.Position - goal)
+				if retreat.Magnitude > 0.1 then target = root.Position + retreat.Unit * 8 end
+				mode = "WAIT FOR OPENING"
 			end
-			target = root.Position + move * 14
-			mode = "JUKE KEEPER"
-		elseif goalVector.Magnitude < 30 and not chargingShot then
-			target = root.Position - forward * 14
-			mode = "MAKE SPACE"
 		end
 	elseif teammateHas then
 		local toGoal = flat(goal - ball)
