@@ -1,5 +1,5 @@
 --[[
-    Illegal Soccer - Fly v12  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v14  (Roblox / Delta executor, MuMu Player)
 
     v12 (after the v11 SCAN): the alt was going half into the ground instead of
     up. The scan showed why:
@@ -315,7 +315,23 @@ local function freeRig()
       pcall(ctrl.Resume, root.Parent)
       fixed = true
     end
+  elseif ctrl and type(ctrl.Resume) == "function" then
+    -- v14: resume unconditionally too - IsSuspended can fail/return nil on some builds
+    pcall(ctrl.Resume, root.Parent)
   end
+  -- v14: also switch the ControllerManager (and every controller in it) back on.
+  -- v13's freeRig left them disabled after a reload, which kept the alt frozen
+  -- ("it froze when I executed the script again").
+  pcall(function()
+    local cmF = root.Parent and root.Parent:FindFirstChild("ControllerManager")
+    if cmF then
+      for _, d in ipairs(cmF:GetChildren()) do
+        if pcall(function() d.Enabled = true end) then fixed = true end
+        pcall(function() d.Active = true end)
+      end
+      if pcall(function() cmF.Enabled = true end) then fixed = true end
+    end
+  end)
   if fixed and hum then
     pcall(function()
       if hum.FloorMaterial == Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Freefall)
@@ -510,7 +526,7 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v13 %s w %d fight %d gap %.1f net %.0f corr %d srv %d pat %d %s",
+      S.diag.Text = string.format("v14 %s w %d fight %d gap %.1f net %.0f corr %d srv %d pat %d %s",
         S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 60, S.srvCorr, S.srvApplied or 0, S.bufPatched,
         S.airMask and "air:y" or "air:no")
     else
@@ -746,10 +762,19 @@ local function step(dt)
         pcall(ctrl.SetMoveCommand, root.Parent, ZERO)
       end
     end
-    if hum.PlatformStand ~= true then pcall(function() hum.PlatformStand = true end) end
-    if now - S.stateAt > 0.5 then
+    -- v14: keep the humanoid ALIVE while flying (no PlatformStand / Physics state).
+    -- v13 put it in PlatformStand + Physics, and the game does not let a "stunned"
+    -- humanoid grab the ball (alt could not pick the ball up). Root is still driven
+    -- by our CFrame writes, so nothing pull us down.
+    if hum.PlatformStand == true then pcall(function() hum.PlatformStand = false end) end
+    if now - S.stateAt > 0.35 then
       S.stateAt = now
-      pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+      local fmK = Enum.Material.Air
+      pcall(function() fmK = hum.FloorMaterial end)
+      pcall(function()
+        if fmK == Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Freefall)
+        else hum:ChangeState(Enum.HumanoidStateType.Running) end
+      end)
     end
     local ctrlM = getControllers()
     if ctrlM and type(ctrlM.SetMoveCommand) == "function" then
@@ -1455,6 +1480,7 @@ local function capturePacket(nm, ...)
         local nb = patchBuf(b, S.netPos or S.pos)
         if nb then
           S.bufPatched += 1
+          S.patchPos = S.netPos or S.pos
           local out = { n = packed.n }
           out[1] = nb
           for i = 2, packed.n do out[i] = packed[i] end
@@ -1696,12 +1722,13 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v13 SCAN ===")
+  add("=== ILLEGAL FLY v14 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
     local char = root.Parent
     add("root=" .. root.Name .. " anchored=" .. tostring(root.Anchored) .. " massless=" .. tostring(root.Massless) .. " owner=" .. tostring(S.owner))
+    add("rootPos=" .. tostring(root.Position) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " patchedTo=" .. tostring(S.patchPos))
     add("flyOn=" .. tostring(S.on) .. " susp=" .. tostring(S.susp) .. " cmDisabled=" .. tostring(S.cmOff) .. " sniffHooked=" .. tostring(S.sniffHooked) .. " sniffErr=" .. tostring(S.sniffErr or "none"))
     local okNO, errNO = pcall(function()
       local o = root:GetNetworkOwner()
@@ -1787,17 +1814,17 @@ local function doScan()
     table.sort(by)
     add("sniff total=" .. tostring(S.sniffCount) .. " byRemote=" .. table.concat(by, ", ") .. " err=" .. tostring(S.sniffErr or "none") .. " inboundRemotes=" .. tostring(S.inboundHooked))
     add("SEND=" .. tostring(S.send) .. " sent=" .. tostring(S.sentMove) .. " slotPos=" .. segText(S.slotPos) .. " slotVel=" .. segText(S.slotVel))
-  add("v13 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
+  add("v14 susp=" .. tostring(S.susp) .. " gentle=" .. tostring(S.gentle) .. " selfSent=" .. tostring(S.selfSent or 0) .. " pktAge=" .. string.format("%.2f", os.clock() - (S.lastPktAt or 0)) .. " selfRemote=" .. tostring(S.selfRemote ~= nil) .. " selfErr=" .. tostring(S.selfErr or "none"))
   local maskTxt = "none"
   if S.airMask then
     maskTxt = ""
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
-  add("v13 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
+  add("v14 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v13: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " sent=" .. tostring(S.netSent) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried))
+    add("STREAM v14: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " sent=" .. tostring(S.netSent) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -1859,15 +1886,31 @@ setFly = function(on)
   else
     S.on = false
     local root, hum = S.root, S.hum
+    if (not root) or (not root.Parent) then
+      local rS, hS = getRig()
+      if rS then root, hum = rS, hS end
+    end
     if root and root.Parent then
-      pcall(function() root.Anchored = S.oldAnchored == true end)
+      -- v14: never leave the character buried in the floor - if the root ended up
+      -- below the standing height, put it back on the ground plane before release.
+      pcall(function()
+        local gyO = S.groundY
+        if gyO and root.Position.Y < gyO - 0.2 then
+          root.CFrame = CFrame.new(Vector3.new(root.Position.X, gyO + 0.25, root.Position.Z))
+        end
+      end)
+      pcall(function() root.Anchored = false end)
       pcall(function() root:SetNetworkOwnershipAuto() end)
-      pcall(function() root.AssemblyLinearVelocity = S.vel or ZERO end)
+      pcall(function() root.AssemblyLinearVelocity = ZERO end)
       pcall(function() root.AssemblyAngularVelocity = ZERO end)
     end
     if hum then
       pcall(function() hum.PlatformStand = false end)
-      pcall(function() hum:ChangeState(Enum.HumanoidStateType.Freefall) end)
+      pcall(function()
+        if hum.FloorMaterial == Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Freefall)
+        else hum:ChangeState(Enum.HumanoidStateType.Running) end
+      end)
+      pcall(function() hum.Jump = true end)
     end
     local ctrl = S.ctrl
     if ctrl and root and type(ctrl.SetMoveCommand) == "function" then pcall(ctrl.SetMoveCommand, root.Parent, ZERO) end
@@ -1905,6 +1948,7 @@ end
 
 local function stopAll()
   pcall(function() setFly(false) end)
+  pcall(freeRig)
   for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
   S.conns = {}
   if RunService.UnbindFromRenderStep then pcall(function() RunService:UnbindFromRenderStep("IllegalFlyStep") end) end
@@ -1968,7 +2012,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v13"
+  title.Text = "ILLEGAL FLY  v14"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -2273,7 +2317,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v13 loaded: press F (or tap FLY) - it jumps once to learn the air state, then flies"
+return "Illegal Fly v14 loaded: press F (or tap FLY) - v14 keeps the humanoid alive so the alt can grab the ball, and FLY off no longer bury you"
 
 
 
