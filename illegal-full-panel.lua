@@ -11,7 +11,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(220, 338)
+panel.Size = UDim2.fromOffset(220, 286)
 panel.Position = UDim2.fromOffset(20, 160)
 panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
 panel.Parent = gui
@@ -34,13 +34,7 @@ local staminaButton = makeButton("Stamina: OFF", 8)
 local dodgeButton = makeButton("Auto Dodge: OFF", 60)
 local playButton = makeButton("Auto Play: OFF", 112)
 local goalButton = makeButton("Goal: AUTO", 164)
-local pickupButton = makeButton("Pickup Dodge: ON", 216)
-local stopButton = makeButton("UNEXECUTE [H]", 268)
-local pickupDodge = true
-pickupButton.Activated:Connect(function()
-	pickupDodge = not pickupDodge
-	pickupButton.Text = pickupDodge and "Pickup Dodge: ON" or "Pickup Dodge: OFF"
-end)
+local stopButton = makeButton("UNEXECUTE [H]", 216)
 local invertGoal = false
 goalButton.Activated:Connect(function()
 	invertGoal = not invertGoal
@@ -277,7 +271,6 @@ end
 -- Simple field movement. Only target the opposing goal when team identity is known.
 local controllers, moveChar = nil, nil
 local lastMove = 0
-local hadPossession = false
 local lastContestJump = 0
 local recovering = {}
 local jukeUntil, jukeDirection = 0, nil
@@ -603,7 +596,7 @@ local function playTick()
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if not root or not humanoid or humanoid.Health <= 0 then hadPossession = false; stopMoving(); return end
+	if not root or not humanoid or humanoid.Health <= 0 then stopMoving(); return end
 	if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A)
 		or UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.D) then
 		stopMoving()
@@ -652,7 +645,7 @@ local function playTick()
 		target, mode = leftScore >= rightScore and left or right, "OPEN"
 	else
 		target, mode = ball, enemyHas and "DEFEND" or "CHASE"
-		if not owner and flat(ball - root.Position).Magnitude < 12 then
+		if not owner and flat(ball - root.Position).Magnitude < 14 then
 			local nearestOpponent, nearestDistance = nil, math.huge
 			for _, other in ipairs(Players:GetPlayers()) do
 				local r = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
@@ -661,12 +654,16 @@ local function playTick()
 					if distance < nearestDistance then nearestOpponent, nearestDistance = other, distance end
 				end
 			end
-			if nearestOpponent and nearestDistance < 8 then
+			if nearestOpponent and nearestDistance < 12 then
 				local rivalRoot = nearestOpponent.Character and nearestOpponent.Character:FindFirstChild("HumanoidRootPart")
 				local rivalOffset = rivalRoot and flat(rivalRoot.Position - root.Position)
 				local face = flat(root.CFrame.LookVector)
-				if rivalOffset and rivalOffset.Magnitude < 6 and rivalOffset.Magnitude > 0.1
-					and face.Magnitude > 0.1 and face.Unit:Dot(rivalOffset.Unit) > 0.7
+				local relative = rivalRoot and flat(rivalRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity) or Vector3.zero
+				local predicted = rivalOffset and (rivalOffset + relative * 0.25)
+				local myDistance = flat(ball - root.Position).Magnitude
+				if rivalOffset and predicted and rivalOffset.Magnitude < 8 and predicted.Magnitude < 7
+					and predicted.Magnitude > 0.1 and myDistance <= nearestDistance + 5
+					and face.Magnitude > 0.1 and face.Unit:Dot(predicted.Unit) > 0.65
 					and not opponentDodging(nearestOpponent) and os.clock() - lastTackle >= 1.2 then
 					tryTackle()
 					mode = "CONTEST: SLIDE"
@@ -810,15 +807,10 @@ local function playTick()
 		elseif age < 0.75 then feint = -feintSide * 0.9 end
 	end
 	local bestDirection, bestScore = desired, -math.huge
-	local rayParams = RaycastParams.new()
-	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.FilterDescendantsInstances = {character}
 	for _, angle in ipairs({0, 0.65, -0.65, 1.05, -1.05, 1.45, -1.45, 2.1, -2.1, math.pi}) do
 		local candidate = CFrame.Angles(0, angle, 0):VectorToWorldSpace(desired)
 		local sample = root.Position + candidate * 8
 		local score = candidate:Dot(desired) * (passive and 1.5 or 5)
-		local hit = workspace:Raycast(root.Position, candidate * 4, rayParams)
-		if hit and hit.Instance and hit.Instance.CanCollide then score -= 20 end
 		if carrying then score += feint * angle * 4 end
 		for _, other in ipairs(Players:GetPlayers()) do
 			if isOpponent(other) and not (enemyHas and other == holder) then
@@ -845,7 +837,6 @@ end
 playButton.Activated:Connect(function()
 	if playing then
 		playing = false
-		hadPossession = false
 		shotToken += 1
 		finishShotVisual()
 		releaseMouse()
@@ -897,17 +888,6 @@ if RunService.PreSimulation then
 	simulationMoveConnection = RunService.PreSimulation:Connect(reapplyMove)
 end
 attackConnection = RunService.Heartbeat:Connect(function()
-	if alive and playing then
-		if not renderer then renderer = getModule("Client.Gameplay.Ball.Renderer") end
-		if renderer and type(renderer.GetOwnedUserId) == "function" then
-			local ok, owner = pcall(renderer.GetOwnedUserId)
-			if ok then
-				local carrying = owner == player.UserId
-				if carrying and not hadPossession and pickupDodge and dodge and controls then fireDodge(true) end
-				hadPossession = carrying
-			end
-		end
-	end
 	if alive and (dodgeEnabled or playing) and dodge and controls and slide and teams then pcall(dodgeTick) end
 	if alive and playing then
 		local ok, err = pcall(playTick)
