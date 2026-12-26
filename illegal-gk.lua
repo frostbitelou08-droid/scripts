@@ -1,5 +1,17 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v14
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v15
+--  v15: your v14 scan showed the BALL was still NOT found (BALL: NIL) even while
+--  you had it, because the script only looked at workspace.Ball. New:
+--   - the ball is found by exact name ANYWHERE in the Workspace, else any
+--     BasePart with "ball" in its name (nearest to you); SCAN lists them all,
+--     dumps Workspace attributes, the Modules.Ball.* modules and Remotes.Ball
+--   - SCAN now log EVERY Kick/Tackle/ActionUpdate packet both ways (untruncated)
+--     so a working Pass and the rejected Kick can be compared
+--   - the keeper clear is a KICK-kind "Throw" command (GetClearCommand); v15
+--     also try the game's own forced-clear path (GoalkeeperRole.HandleForcedClear,
+--     Shoot.StartForcedClear) and ActionRemoteProtocol.Send/Start with the
+--     clear command, plus GoalkeeperActions.TryKickCrowdingOpponent/StartJump
+--  v14 header kept:
 --  v14: YOUR v13 SCAN SHOWED NO BALL IN THE WORLD (ball=nil), so every kick was
 --  rejected by the server for that reason. New:
 --   - SCAN starts with a BALL line (position + distance) and PUNCH LOG records
@@ -81,7 +93,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "14"
+local VERSION = "15"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -119,6 +131,7 @@ local S = {
   stamNote = "-", stamNext = 0, lastKickAt = 0, releaseAt = nil, unfreezeN = 0, kickLog = {}, frozenNote = "-", diveCtlForced = false, nextCtlState = 0,
   clearCtx = nil, clearCtxPath = "-", clearCtxHits = {}, clearCtxDone = false,
   clickN = 0, clickNote = "-", clickLog = {},
+  ballPart = nil, ballAt = 0,
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -137,7 +150,7 @@ local KEEPER_MOD_PATHS = {
 local SKIP = {
   MovementUpdate = true, MovementSnapshot = true, MovementCorrection = true,
   MovementRehandshake = true, DiagnosticPing = true, StreamStall = true,
-  MovementBoost = true, Typing = true, Presence = true, State = true,
+  MovementBoost = true, Typing = true, Presence = true, State = true, Tilt = true,
 }
 local RING = 70
 
@@ -332,11 +345,10 @@ local function ctxNow()
   local root = S.char and S.char:FindFirstChild("HumanoidRootPart")
   local myPos = root and root.Position
   if myPos then parts[#parts + 1] = string.format("me=%.1f,%.1f,%.1f", myPos.X, myPos.Y, myPos.Z) end
-  local okB, ball = pcall(function() return game:GetService("Workspace"):FindFirstChild("Ball") end)
-  if okB and ball and ball:IsA("BasePart") and myPos then
-    local bp = ball.Position
-    local bd = (bp - myPos).Magnitude
-    parts[#parts + 1] = string.format("ball=%.1f,%.1f,%.1f d=%.1f", bp.X, bp.Y, bp.Z, bd)
+  local bp = ballNow()
+  if bp then
+    local bd = myPos and (bp - myPos).Magnitude or nil
+    parts[#parts + 1] = string.format("ball=%.1f,%.1f,%.1f d=%s", bp.X, bp.Y, bp.Z, bd and string.format("%.1f", bd) or "?")
   else
     parts[#parts + 1] = "ball=nil"
   end
@@ -351,9 +363,70 @@ local function ctxNow()
   return table.concat(parts, " ")
 end
 
+-- v15: the ball is not necessarily named "Ball" at the Workspace root. Look for it
+-- by exact name anywhere in the Workspace, then by any part with "ball" in the name.
+local function findBallPart()
+  local okR, res = pcall(function()
+    local ws = game:GetService("Workspace")
+    local a = ws:FindFirstChild("Ball", true)
+    if a and a:IsA("BasePart") then return a end
+    local b = ws:FindFirstChild("SoccerBall", true)
+    if b and b:IsA("BasePart") then return b end
+    local best, bestD = nil, nil
+    local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    local my = root and root.Position
+    local ok, desc = pcall(function() return ws:GetDescendants() end)
+    if ok and type(desc) == "table" then
+      for _, d in ipairs(desc) do
+        if d:IsA("BasePart") then
+          local nm = d.Name
+          if type(nm) == "string" and string.find(string.lower(nm), "ball", 1, true) then
+            local okP, p = pcall(function() return d.Position end)
+            if okP and p then
+              local dd = my and (p - my).Magnitude or 0
+              if not best or dd < bestD then best = d bestD = dd end
+            end
+          end
+        end
+      end
+    end
+    return best
+  end)
+  if okR then return res end
+  return nil
+end
+
+local function ballCandidates()
+  local out = {}
+  local ok, desc = pcall(function() return game:GetService("Workspace"):GetDescendants() end)
+  if not ok or type(desc) ~= "table" then return out end
+  for _, d in ipairs(desc) do
+    local okP, isPart = pcall(function() return d:IsA("BasePart") end)
+    if okP and isPart then
+      local okN, nm = pcall(function() return d.Name end)
+      if okN and type(nm) == "string" and string.find(string.lower(nm), "ball", 1, true) then
+        out[#out + 1] = d
+        if #out >= 24 then break end
+      end
+    end
+  end
+  return out
+end
+
 local function ballNow()
-  local okB, ball = pcall(function() return game:GetService("Workspace"):FindFirstChild("Ball") end)
-  if okB and ball and ball:IsA("BasePart") then return ball.Position end
+  local ok, res = pcall(function()
+    local now = os.clock()
+    local b = S.ballPart
+    if b and not b.Parent then b = nil end
+    if (not b) or now >= (S.ballAt or 0) + 1.5 then
+      S.ballAt = now
+      local nb = findBallPart()
+      if nb then S.ballPart = nb b = nb end
+    end
+    if b then return b.Position end
+    return nil
+  end)
+  if ok then return res end
   return nil
 end
 
@@ -366,12 +439,16 @@ local function recordFire(selfObj, ...)
   pushRing(S.outLog, nm .. "(" .. (okA and args or "?") .. ")")
   local okD, d = pcall(descDeep, ...)
   local txt = okD and d or "?"
+  local flat = string.gsub(txt, "\n", " ")
   if S.punchArmed and not S.punchSent then S.punchSent = nm end
+  if nm == "Kick" or nm == "Tackle" or nm == "ActionUpdate" or nm == "Pass" or nm == "Lob" or nm == "RainbowFlick" then
+    pushRing(S.tackLog, "OUT " .. nm .. " " .. flat .. "  @[" .. ctxNow() .. "]")
+  end
   if nm == "Kick" and S.on and not S.punchArmed then
     local nowK = os.clock()
     if nowK >= (S.lastKickAt or 0) + 0.25 then
       S.lastKickAt = nowK
-      pushRing(S.kickLog, string.format("%.2f OUT Kick %s", nowK % 1000, string.sub(string.gsub(txt, "\n", " "), 1, 140)))
+      pushRing(S.kickLog, string.format("%.2f OUT Kick %s", nowK % 1000, flat:sub(1, 700)))
       if not S.pendingPunch then S.pendingPunch = nowK + 0.02 S.punchReason = "auto-on-kick-remote" end
       S.releaseAt = nowK + 0.40
     end
@@ -382,15 +459,9 @@ local function recordFire(selfObj, ...)
       S.punchReason = "auto-on-kick"
     end
   end
-  if nm == "Tackle" or txt:find("ActionCommand", 1, true) or string.lower(txt):find("keeper", 1, true) or string.lower(txt):find("dive", 1, true) then
-    local isDive = string.find(txt, 'Mode="GoalkeeperDive"', 1, true) ~= nil
-    if isDive then S.lastDiveSeen = os.clock() S.diveStart = os.clock() S.fastStage = 0 end
-    if isDive and S.diveVerdict ~= "PENDING" then S.diveVerdict = "PENDING" S.diveAt = ctxNow() end
-    if isDive then
-      pushRing(S.tackLog, "OUT " .. nm .. " " .. string.gsub(txt, "\n", " ") .. "  @[" .. ctxNow() .. "]")
-    else
-      pushRing(S.tackLog, "OUT " .. nm .. " " .. string.gsub(txt, "\n", " "))
-    end
+  if nm == "Tackle" and string.find(txt, 'Mode="GoalkeeperDive"', 1, true) then
+    S.lastDiveSeen = os.clock() S.diveStart = os.clock() S.fastStage = 0
+    if S.diveVerdict ~= "PENDING" then S.diveVerdict = "PENDING" S.diveAt = ctxNow() end
   end
 end
 
@@ -413,19 +484,17 @@ local function recordIncoming(nm, ...)
       pushRing(S.tackLog, "IN TackleEffect " .. kind .. " user=" .. tostring(who) .. " dir=" .. tostring(dirn))
     end
   end
-  if nm == "Tackle" then
+  if nm == "Tackle" or nm == "Kick" then
     local okD, d = pcall(descDeep, ...)
     local txt = okD and d or "?"
     txt = string.gsub(txt, "\n", " ")
-    if string.find(txt, 'Mode="GoalkeeperDive"', 1, true) then
+    if nm == "Tackle" and string.find(txt, 'Mode="GoalkeeperDive"', 1, true) then
       if string.find(txt, "ExecuteRejected", 1, true) or string.find(txt, "StartRejected", 1, true) then
         S.diveVerdict = "REJECTED " .. tostring(string.match(txt, 'Phase="[^"]*"'))
         S.diveAt = ctxNow()
       end
-      pushRing(S.tackLog, "IN " .. nm .. " " .. txt .. "  @[" .. ctxNow() .. "]")
-    else
-      pushRing(S.tackLog, "IN " .. nm .. " " .. txt)
     end
+    pushRing(S.tackLog, "IN " .. nm .. " " .. txt)
     if S.punchLabel and (os.clock() - (S.punchLabelAt or 0)) < 2.5 then
       local rp = string.match(txt, 'Phase="[^"]*"') or "reply"
       pushRing(S.punchReplies, S.punchLabel .. " => " .. rp)
@@ -436,6 +505,7 @@ local function recordIncoming(nm, ...)
     if rn ~= "" then S.verdict = S.verdict .. " " .. string.gsub(rn, "string:", "") end
   end
 end
+
 
 -- write true to every keeper-ish boolean attribute on the character
 local function pinKeeper(char)
@@ -1322,6 +1392,52 @@ local function tryKeeperClear(reason, forceAll)
       end
     end
   end
+  -- v15: the game's OWN keeper-clear path (this is what the keeper punch is)
+  if forceAll then
+    local roleM = S.roleMod or requirePath(ROLE_PATH)
+    if roleM then
+      if type(roleM.HandleForcedClear) == "function" then
+        callIt("role.HandleForcedClear()", roleM.HandleForcedClear)
+      end
+      if type(roleM.OnForcedClearStarted) == "function" then
+        callIt("role.OnForcedClearStarted()", roleM.OnForcedClearStarted)
+      end
+    end
+    do
+      local sc = nil
+      for _, p in ipairs({ "Client.Gameplay.Actions.Shoot", "Client.Gameplay.Actions.Kick" }) do
+        local m = requirePath(p)
+        if m and type(m.StartForcedClear) == "function" then sc = m S.punchShootPath = p break end
+      end
+      if sc then
+        callIt("shoot.StartForcedClear(nil)", sc.StartForcedClear, nil)
+        task.delay(0.05, function()
+          local okS, errS = pcall(function() sc.StartForcedClear(true) end)
+          pushRing(S.punchLog, "delayed StartForcedClear(true) ok=" .. tostring(okS) .. (okS and "" or (" " .. tostring(errS):sub(1, 80))))
+        end)
+      else
+        note("no StartForcedClear")
+      end
+    end
+    do
+      local arp = requirePath("Modules.Actions.ActionRemoteProtocol")
+      local ctx3 = S.clearCtx
+      if not ctx3 then for _, c in ipairs(ctxs) do if c.name == "synthCtx" then ctx3 = c.v end end end
+      local cc = nil
+      if ga and ctx3 then
+        local okCC, r = pcall(ga.GetClearCommand, char, ctx3)
+        if okCC and type(r) == "table" then cc = r end
+      end
+      if arp and cc then
+        if type(arp.Send) == "function" then callIt("ActionRemoteProtocol.Send(clearCmd)", arp.Send, cc) end
+        if type(arp.Start) == "function" then callIt("ActionRemoteProtocol.Start(clearCmd)", arp.Start, cc) end
+      end
+      if ga then
+        callIt("GoalkeeperActions.TryKickCrowdingOpponent(char)", ga.TryKickCrowdingOpponent, char)
+        callIt("GoalkeeperActions.StartJump(char)", ga.StartJump, char)
+      end
+    end
+  end
   local msg = reason .. ": " .. (fired and "SENT " or "none sent") .. " | " .. table.concat(notes, " | ")
   if #msg > 400 then msg = msg:sub(1, 400) .. "..." end
   S.punchNote = msg
@@ -1608,6 +1724,59 @@ local function scanText()
       add("BALL: NIL in workspace - the server rejects kicks/punch without the ball (test while the ball is in play)")
     end
   end
+  do
+    local cands = ballCandidates()
+    add("BALL CANDIDATES(" .. #cands .. "):")
+    if #cands == 0 then add("  (no BasePart in Workspace has 'ball' in its name)") end
+    local rt = char and char:FindFirstChild("HumanoidRootPart")
+    local mp = rt and rt.Position
+    for i = 1, math.min(#cands, 14) do
+      local d = cands[i]
+      local okP, p = pcall(function() return d.Position end)
+      local okName, fn = pcall(function() return d:GetFullName() end)
+      add(string.format("  %s [%s] pos=%s meDist=%s", tostring(okName and fn or d.Name), tostring(d.ClassName),
+        okP and p and string.format("%.1f,%.1f,%.1f", p.X, p.Y, p.Z) or "?",
+        (okP and p and mp and string.format("%.1f", (p - mp).Magnitude)) or "?"))
+    end
+    local ws = game:GetService("Workspace")
+    local okAt, attrs = pcall(function() return ws:GetAttributes() end)
+    local ap = {}
+    if okAt and type(attrs) == "table" then for k, v in pairs(attrs) do ap[#ap + 1] = tostring(k) .. "=" .. tostring(v) end end
+    add("WS ATTRS: " .. (#ap > 0 and table.concat(ap, ", ") or "(none)"))
+    local okM, ballFolder = pcall(function()
+      local m = RS:FindFirstChild("Modules")
+      return m and m:FindFirstChild("Ball") or nil
+    end)
+    if okM and ballFolder then
+      add("BALL MODULES (Modules.Ball):")
+      for _, c in ipairs(ballFolder:GetChildren()) do
+        if c:IsA("ModuleScript") then
+          local okR, mod = pcall(require, c)
+          local ks = {}
+          if okR and type(mod) == "table" then
+            for k, v in pairs(mod) do ks[#ks + 1] = tostring(k) .. ":" .. typeof(v) end
+            table.sort(ks)
+          end
+          add("  " .. c.Name .. " req=" .. tostring(okR) .. " keys(" .. #ks .. ")=" .. table.concat(ks, ", "):sub(1, 900))
+        else
+          add("  " .. c.Name .. " [" .. c.ClassName .. "]")
+        end
+      end
+    else
+      add("BALL MODULES: Modules.Ball NOT FOUND")
+    end
+    local okRm, rem = pcall(function()
+      local r = RS:FindFirstChild("Remotes")
+      return r and r:FindFirstChild("Ball") or nil
+    end)
+    if okRm and rem then
+      local names = {}
+      for _, c in ipairs(rem:GetDescendants()) do names[#names + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+      add("REMOTES.BALL(" .. #names .. "): " .. table.concat(names, " | "):sub(1, 900))
+    else
+      add("REMOTES.BALL: not found")
+    end
+  end
   add("matchModule=" .. (matchMod and "yes" or "no") .. " setterNote=" .. tostring(S.setterNote))
   local ca = keeperAttrs(char)
   add("char keeper attrs=" .. (#ca > 0 and table.concat(ca, ", ") or "(none)"))
@@ -1630,7 +1799,7 @@ local function scanText()
   add("PRED WRAP: " .. tostring(S.predNote) .. " roleGkForced=" .. tostring(S.roleGkForced) .. " diveCtlForced=" .. tostring(S.diveCtlForced))
   add("UNFREEZE n=" .. tostring(S.unfreezeN) .. " last=" .. tostring(S.frozenNote))
   add("KICK SESSIONS(" .. #S.kickLog .. "):")
-  for i = math.max(1, #S.kickLog - 8), #S.kickLog do add("  " .. S.kickLog[i]) end
+  for i = math.max(1, #S.kickLog - 12), #S.kickLog do add("  " .. S.kickLog[i]) end
   add("PUNCH: fires=" .. tostring(S.punchFires) .. " tries=" .. tostring(S.punchTries) .. " last=" .. tostring(S.punchNote))
   add("PUNCH LOG(" .. #S.punchLog .. "):")
   for i = math.max(1, #S.punchLog - 45), #S.punchLog do add("  " .. tostring(S.punchLog[i]):sub(1, 420)) end
@@ -1648,7 +1817,7 @@ local function scanText()
   do
     local gaD = requirePath("Modules.Actions.GoalkeeperActions")
     if gaD then
-      for _, nmI in ipairs({ "ClearBall", "GetClearCommand", "GetClearTargetPosition", "GetClearForwardDirection", "ClampClearAimDirection", "GetPassTargetPosition" }) do
+      for _, nmI in ipairs({ "ClearBall", "GetClearCommand", "GetClearTargetPosition", "GetClearForwardDirection", "ClampClearAimDirection", "GetPassTargetPosition", "TryKickCrowdingOpponent", "StartJump" }) do
         for _, l in ipairs(fnInternals(gaD[nmI], "GoalkeeperActions." .. nmI)) do add("  " .. l) end
       end
     end
@@ -1723,7 +1892,7 @@ local function scanText()
   add("ROLE LOG(" .. #S.roleLog .. "):")
   for i = math.max(1, #S.roleLog - 26), #S.roleLog do add("  " .. S.roleLog[i]) end
   add("TACKLE TRAFFIC(" .. #S.tackLog .. "):")
-  for i = math.max(1, #S.tackLog - 14), #S.tackLog do add("  " .. S.tackLog[i]) end
+  for i = math.max(1, #S.tackLog - 24), #S.tackLog do add("  " .. S.tackLog[i]) end
   add("KEEPER CONSTANTS:")
   for _, l in ipairs(dumpKeeperConstants()) do add(l) end
   add("KEEPER API PROBE:")
