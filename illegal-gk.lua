@@ -49,7 +49,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "10"
+local VERSION = "11"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -84,7 +84,7 @@ local S = {
   standupKills = 0, stateKills = 0, lastDiveSeen = -99,
   diveConstNote = "-", diveConstDone = false, diveAnimIds = {}, diveStart = -99,
   fastStage = 0, fastRestores = 0, fastStops = 0, standLog = {},
-  stamNote = "-", stamNext = 0,
+  stamNote = "-", stamNext = 0, lastKickAt = 0, releaseAt = nil, unfreezeN = 0, kickLog = {}, frozenNote = "-", diveCtlForced = false, nextCtlState = 0,
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -327,6 +327,15 @@ local function recordFire(selfObj, ...)
   local okD, d = pcall(descDeep, ...)
   local txt = okD and d or "?"
   if S.punchArmed and not S.punchSent then S.punchSent = nm end
+  if nm == "Kick" and S.on and not S.punchArmed then
+    local nowK = os.clock()
+    if nowK >= (S.lastKickAt or 0) + 0.25 then
+      S.lastKickAt = nowK
+      pushRing(S.kickLog, string.format("%.2f OUT Kick %s", nowK % 1000, string.sub(string.gsub(txt, "\n", " "), 1, 140)))
+      if not S.pendingPunch then S.pendingPunch = nowK + 0.02 S.punchReason = "auto-on-kick-remote" end
+      S.releaseAt = nowK + 0.40
+    end
+  end
   if nm == "Tackle" and not S.punchArmed and S.on then
     if not S.pendingPunch and string.find(txt, 'Mode="Kick"', 1, true) and not string.find(txt, "Goalkeeper", 1, true) then
       S.pendingPunch = os.clock() + 0.02
@@ -698,6 +707,13 @@ end
 
 -- force the game's keeper checks to answer yes for us anywhere on the field
 local function installPredWrap()
+  if not S.diveCtlForced then
+    local roleM = S.roleMod or requirePath(ROLE_PATH)
+    if roleM and type(roleM.IsDiveControl) == "function" then
+      local okD = pcall(function() roleM.IsDiveControl = function(...) return true end end)
+      if okD then S.diveCtlForced = true end
+    end
+  end
   if S.predWrapDone then return end
   local char = player.Character
   if not char then return end
@@ -726,7 +742,7 @@ local function installPredWrap()
     if okW then S.roleGkForced = true S.roleOrigGk = orig end
   end
   if (S.predWrapped or 0) >= 5 and S.roleGkForced then S.predWrapDone = true end
-  S.predNote = "wrapped " .. tostring(S.predWrapped) .. " match preds roleGk=" .. tostring(S.roleGkForced)
+  S.predNote = "wrapped " .. tostring(S.predWrapped) .. " match preds roleGk=" .. tostring(S.roleGkForced) .. " diveCtl=" .. tostring(S.diveCtlForced)
 end
 
 local function findTackle()
@@ -860,7 +876,7 @@ local function tryKeeperClear(reason, forceAll)
   end
   local ctl = requirePath("Modules.Gameplay.Controls")
   if not stopNow() and role and type(role.HandleInputBegan) == "function" and ctl and type(ctl.CreateInput) == "function" then
-    for _, act in ipairs({ "Shoot", "Kick", "ShootCharge", "KickCharge", "Clear", "Punch", "KeeperClear", "GoalkeeperClear" }) do
+    for _, act in ipairs({ "Shoot", "Kick", "ShootCharge", "KickCharge", "Clear", "Punch", "KeeperClear", "GoalkeeperClear", "Lob", "LobKick", "LobShot" }) do
       if stopNow() then break end
       local okI, input = pcall(function() return ctl.CreateInput(act) end)
       if okI and input ~= nil then
@@ -1075,6 +1091,27 @@ local function fastCtlCall(name, char)
   return name .. "=" .. (ok and "ok" or ("err:" .. tostring(res):sub(1, 36)))
 end
 
+local function unfreeze(char, why, now)
+  if not char then return end
+  local notes = {}
+  if S.ctl then
+    notes[#notes + 1] = fastCtlCall("EndActionMotionOwnership", char)
+    notes[#notes + 1] = fastCtlCall("ReleaseWalking", char)
+    notes[#notes + 1] = fastCtlCall("Resume", char)
+  else
+    notes[#notes + 1] = "no ctl"
+  end
+  local hum = char:FindFirstChildOfClass("Humanoid")
+  if hum then
+    pcall(function()
+      if hum:GetState() ~= Enum.HumanoidStateType.Running then hum:ChangeState(Enum.HumanoidStateType.Running) end
+    end)
+  end
+  S.unfreezeN += 1
+  S.frozenNote = why .. " @" .. string.format("%.2f", (now or os.clock()) % 1000)
+  pushRing(S.standLog, string.format("%.2f unfreeze %s %s", (now or os.clock()) % 1000, why, table.concat(notes, " ")))
+end
+
 local function fastStandTick(now, char)
   if not S.noStandup then return end
   if (S.diveStart or -99) < 0 then return end
@@ -1119,6 +1156,14 @@ local function fastStandTick(now, char)
       end)
     end
     pushRing(S.standLog, string.format("%.2f stage3 t=%.2f %s", now % 1000, t, table.concat(notes, " ")))
+  end
+  if S.fastStage < 4 and t >= 0.95 then
+    S.fastStage = 4
+    unfreeze(char, "stage4", now)
+  end
+  if S.fastStage < 5 and t >= 1.45 then
+    S.fastStage = 5
+    unfreeze(char, "stage5", now)
   end
 end
 
@@ -1167,13 +1212,40 @@ local function scanText()
     S.scanTest = "cleared->" .. tostring(offRes) .. " (set ok=" .. tostring(ok1) .. "), set->" .. tostring(onRes) .. " (set ok=" .. tostring(ok2) .. ")"
     add("TEST flag flip: " .. S.scanTest)
   end
-  add("PRED WRAP: " .. tostring(S.predNote) .. " roleGkForced=" .. tostring(S.roleGkForced))
+  add("PRED WRAP: " .. tostring(S.predNote) .. " roleGkForced=" .. tostring(S.roleGkForced) .. " diveCtlForced=" .. tostring(S.diveCtlForced))
+  add("UNFREEZE n=" .. tostring(S.unfreezeN) .. " last=" .. tostring(S.frozenNote))
+  add("KICK SESSIONS(" .. #S.kickLog .. "):")
+  for i = math.max(1, #S.kickLog - 8), #S.kickLog do add("  " .. S.kickLog[i]) end
   add("PUNCH: fires=" .. tostring(S.punchFires) .. " tries=" .. tostring(S.punchTries) .. " last=" .. tostring(S.punchNote))
   add("PUNCH LOG(" .. #S.punchLog .. "):")
   for i = math.max(1, #S.punchLog - 5), #S.punchLog do add("  " .. S.punchLog[i]) end
   add("PUNCH REPLIES(" .. #S.punchReplies .. "):")
   for i = math.max(1, #S.punchReplies - 12), #S.punchReplies do add("  " .. S.punchReplies[i]) end
   add("shootClient=" .. tostring(S.punchShootPath))
+  do
+    local found = {}
+    local function walk(node, prefix, depth)
+      if depth > 5 or #found > 40 then return end
+      local ok, kids = pcall(function() return node:GetChildren() end)
+      if not ok then return end
+      for _, c in ipairs(kids) do
+        if c:IsA("ModuleScript") then
+          local ln = string.lower(c.Name)
+          if string.find(ln, "kick", 1, true) or string.find(ln, "shoot", 1, true) or string.find(ln, "clear", 1, true)
+            or string.find(ln, "punch", 1, true) or string.find(ln, "action", 1, true) or string.find(ln, "goalkeeper", 1, true) then
+            local okR, mod = pcall(require, c)
+            local began = okR and type(mod) == "table" and type(mod.HandleInputBegan) == "function"
+            found[#found + 1] = prefix .. c.Name .. " began=" .. tostring(began) .. " req=" .. tostring(okR)
+          end
+        elseif c:IsA("Folder") then
+          walk(c, prefix .. c.Name .. ".", depth + 1)
+        end
+      end
+    end
+    pcall(walk, RS, "", 1)
+    add("SHOOT/KICK MODULES(" .. #found .. "):")
+    for _, s in ipairs(found) do add("  " .. s) end
+  end
   add("ANIM: note=" .. tostring(S.animNote) .. " hooked=" .. tostring(S.animChar ~= nil)
     .. " noStandup=" .. tostring(S.noStandup) .. " kills=" .. tostring(S.standupKills) .. " stateKills=" .. tostring(S.stateKills))
   add("FAST STANDUP: on=" .. tostring(S.noStandup) .. " const=" .. tostring(S.diveConstNote)
@@ -1418,6 +1490,14 @@ local function tick()
     if not S.ctl then installWalkBlock() end
     if not S.roleMod then installRoleHook() end
     if S.on then installPredWrap() end
+    if S.on and S.roleMod and type(S.roleMod.UpdateControlState) == "function" and now >= (S.nextCtlState or 0) then
+      S.nextCtlState = now + 0.25
+      pcall(S.roleMod.UpdateControlState)
+    end
+    if S.releaseAt and now >= S.releaseAt then
+      S.releaseAt = nil
+      unfreeze(char, "kick-release", now)
+    end
     if S.on then
       pinKeeper(char)
       if now >= S.lastPin + 1 then
@@ -1425,6 +1505,14 @@ local function tick()
         readState()
         trySetters(char)
       end
+    end
+    if S.on and S.releaseAt == nil and (S.diveStart or -99) > 0 and now > S.diveStart + 1.6 and now < S.diveStart + 4.0 and now >= (S.nextWatch or 0) then
+      S.nextWatch = now + 0.5
+      local okM, mc = pcall(function() return S.ctl and S.ctl.GetMoveCommand and S.ctl.GetMoveCommand(char) end)
+      local okH, hum = pcall(function() return char:FindFirstChildOfClass("Humanoid") end)
+      local idle = okM and typeof(mc) == "Vector3" and mc.Magnitude < 0.01
+      local humIdle = okH and hum and hum.MoveDirection and hum.MoveDirection.Magnitude < 0.01
+      if idle and humIdle then unfreeze(char, "idle-watch", now) end
     end
     if S.pendingPunch and now >= S.pendingPunch then
       S.pendingPunch = nil
