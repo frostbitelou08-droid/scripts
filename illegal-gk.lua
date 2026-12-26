@@ -1,5 +1,12 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v9
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v10
+--  v10: FAST STANDUP. Patch the game's GoalkeeperDive timings (movement restore
+--  1.125s -> 0.4s, animation stop 1.3s -> 0.5s, repeat delay 1.875 -> 0.35,
+--  ragdoll buffer 2 -> 0.15), stop the dive/get-up animation right after the dive,
+--  call GoalkeeperDivePresentation.Stop + CharacterControllers.ReleaseWalking/
+--  EndActionMotionOwnership/Resume, and keep unlimited stamina while GK ANYWHERE
+--  is ON. SCAN prints FAST STANDUP / DIVE ANIM IDS / DIVE CONSTS / STAND LOG.
+--  v9: PUNCH TEST (tries every keeper-clear path, logs arity + full error +
 --  v9: PUNCH TEST (tries every keeper-clear path, logs arity + full error +
 --  which one got a reply from the server), and NO STANDUP (kills the get-up
 --  animation after a keeper dive: humanoid GettingUp state + getup anim tracks).
@@ -42,7 +49,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "9"
+local VERSION = "10"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -75,6 +82,9 @@ local S = {
   punchReplies = {}, punchLabel = nil, punchLabelAt = 0, punchShootPath = "-",
   noStandup = true, animNote = "-", animChar = nil, animLog = {}, stateLog = {},
   standupKills = 0, stateKills = 0, lastDiveSeen = -99,
+  diveConstNote = "-", diveConstDone = false, diveAnimIds = {}, diveStart = -99,
+  fastStage = 0, fastRestores = 0, fastStops = 0, standLog = {},
+  stamNote = "-", stamNext = 0,
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -325,7 +335,7 @@ local function recordFire(selfObj, ...)
   end
   if nm == "Tackle" or txt:find("ActionCommand", 1, true) or string.lower(txt):find("keeper", 1, true) or string.lower(txt):find("dive", 1, true) then
     local isDive = string.find(txt, 'Mode="GoalkeeperDive"', 1, true) ~= nil
-    if isDive then S.lastDiveSeen = os.clock() end
+    if isDive then S.lastDiveSeen = os.clock() S.diveStart = os.clock() S.fastStage = 0 end
     if isDive and S.diveVerdict ~= "PENDING" then S.diveVerdict = "PENDING" S.diveAt = ctxNow() end
     if isDive then
       pushRing(S.tackLog, "OUT " .. nm .. " " .. string.gsub(txt, "\n", " ") .. "  @[" .. ctxNow() .. "]")
@@ -350,6 +360,7 @@ local function recordIncoming(nm, ...)
       S.diveVerdict = "ACCEPTED " .. kind .. " me?=" .. tostring(who == player.UserId) .. " dir=" .. tostring(dirn)
       S.diveAt = ctxNow()
       S.lastDiveSeen = os.clock()
+      if who == player.UserId then S.diveStart = os.clock() S.fastStage = 0 end
       pushRing(S.tackLog, "IN TackleEffect " .. kind .. " user=" .. tostring(who) .. " dir=" .. tostring(dirn))
     end
   end
@@ -564,6 +575,7 @@ local function installRoleHook()
     if type(orig) == "function" then
       local okW = pcall(function()
         mod[name] = function(...)
+          if name == "Dive" and S.noStandup then S.diveStart = os.clock() S.fastStage = 0 end
           local okD, d = pcall(descDeep, ...)
           local res = table.pack(pcall(orig, ...))
           if name ~= "UpdateControlState" then
@@ -956,6 +968,172 @@ local function installAnimHook(char)
   S.animNote = table.concat(notes, "+")
 end
 
+-- ===== v10: fast stand-up after a keeper dive =====
+-- The slow get-up is the game's GoalkeeperDive module timing: it restore movement
+-- at Constants.MovementRestoreStartsAtSeconds (1.125s) and stop the dive animation
+-- at AnimationStopSeconds (1.3s). v10 patch those constants to short values, stop
+-- the dive/get-up animation right after the dive and hand movement back.
+local DIVE_PATH = "Modules.Actions.GoalkeeperDive"
+local PRES_PATH = "Client.Gameplay.Actions.GoalkeeperDivePresentation"
+local DIVE_TIMINGS = {
+  MovementRestoreStartsAtSeconds = 0.40,
+  MovementRestoreSeconds = 0.12,
+  AnimationStopSeconds = 0.50,
+  AnimationStopFadeSeconds = 0.08,
+  CaughtMovementRestoreStartsAtSeconds = 0.35,
+  CaughtAnimationStopSeconds = 0.50,
+  RepeatDelaySeconds = 0.35,
+  ServerRagdollBufferSeconds = 0.15,
+  LateKnockStartsAtSeconds = 0.08,
+}
+
+local function collectAnimIds(t, out, seen, depth)
+  if type(t) ~= "table" or (depth or 0) > 3 then return end
+  if seen[t] then return end
+  seen[t] = true
+  for _, v in pairs(t) do
+    if type(v) == "string" then
+      out[v] = true
+    elseif type(v) == "number" then
+      out["rbxassetid://" .. tostring(v)] = true
+    elseif type(v) == "table" then
+      collectAnimIds(v, out, seen, (depth or 0) + 1)
+    end
+  end
+end
+
+local function loadDiveAnimIds()
+  local mod = requirePath(DIVE_PATH)
+  if type(mod) ~= "table" then return end
+  local got = {}
+  pcall(collectAnimIds, mod.AnimationIds, got, {}, 0)
+  pcall(collectAnimIds, mod.CaughtAnimationIds, got, {}, 0)
+  if next(got) then S.diveAnimIds = got end
+end
+
+local function patchDiveConsts()
+  local mod = requirePath(DIVE_PATH)
+  if type(mod) ~= "table" or type(mod.Constants) ~= "table" then
+    S.diveConstNote = "no module/Constants"
+    S.diveConstDone = true
+    return
+  end
+  local c = mod.Constants
+  local n, total = 0, 0
+  for k, v in pairs(DIVE_TIMINGS) do
+    total += 1
+    local ok = pcall(function()
+      if type(c[k]) == "number" then c[k] = v n += 1 end
+    end)
+    if not ok then end
+  end
+  S.diveConstDone = true
+  S.diveConstNote = "patched " .. tostring(n) .. "/" .. tostring(total)
+end
+
+local function diveConstsText()
+  local mod = requirePath(DIVE_PATH)
+  if type(mod) ~= "table" or type(mod.Constants) ~= "table" then return "(no Constants)" end
+  local c = mod.Constants
+  local out = {}
+  local keys = {
+    "MovementRestoreStartsAtSeconds", "MovementRestoreSeconds", "AnimationStopSeconds",
+    "AnimationStopFadeSeconds", "CaughtMovementRestoreStartsAtSeconds", "CaughtAnimationStopSeconds",
+    "RepeatDelaySeconds", "ServerRagdollBufferSeconds", "DurationSeconds", "HitboxCurveSeconds",
+    "SaveWindowSeconds",
+  }
+  for _, k in ipairs(keys) do out[#out + 1] = k .. "=" .. tostring(c[k]) end
+  return table.concat(out, " ")
+end
+
+local function stopDiveAnims()
+  local char = S.char
+  if not char then return 0 end
+  local hum = char:FindFirstChildOfClass("Humanoid")
+  local animator = char:FindFirstChildOfClass("Animator") or (hum and hum:FindFirstChildOfClass("Animator"))
+  if not animator then return 0 end
+  local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+  if not ok or type(tracks) ~= "table" then return 0 end
+  local stopped = 0
+  for _, tr in ipairs(tracks) do
+    local okA, an = pcall(function() return tr.Animation end)
+    local aid = okA and an and tostring(an.AnimationId) or ""
+    if aid ~= "" and S.diveAnimIds[aid] then
+      pcall(function() tr:Stop(0.05) end)
+      stopped += 1
+    end
+  end
+  return stopped
+end
+
+local function fastCtlCall(name, char)
+  local ctl = S.ctl
+  local fn = ctl and ctl[name]
+  if type(fn) ~= "function" then return name .. "=nofn" end
+  local ok, res = pcall(fn, char)
+  if not ok then ok, res = pcall(fn) end
+  return name .. "=" .. (ok and "ok" or ("err:" .. tostring(res):sub(1, 36)))
+end
+
+local function fastStandTick(now, char)
+  if not S.noStandup then return end
+  if (S.diveStart or -99) < 0 then return end
+  local t = now - S.diveStart
+  if t < 0 or t > 2.0 then return end
+  if not S.diveConstDone then patchDiveConsts() end
+  if not next(S.diveAnimIds) then loadDiveAnimIds() end
+  if S.fastStage < 1 and t >= 0.05 then
+    S.fastStage = 1
+    S.fastRestores += 1
+    pushRing(S.standLog, string.format("%.2f fastStand t=%.2f %s", now % 1000, t, S.diveConstNote))
+  end
+  if S.fastStage < 2 and t >= 0.30 then
+    S.fastStage = 2
+    local n = stopDiveAnims()
+    S.fastStops += n
+    local pres = requirePath(PRES_PATH)
+    local presNote = "no-pres"
+    if type(pres) == "table" and type(pres.Stop) == "function" then
+      local okS = pcall(pres.Stop, char)
+      if not okS then okS = pcall(pres.Stop) end
+      presNote = "presStop=" .. tostring(okS)
+    end
+    pushRing(S.standLog, string.format("%.2f stage2 t=%.2f stopped=%d %s", now % 1000, t, n, presNote))
+  end
+  if S.fastStage < 3 and t >= 0.55 then
+    S.fastStage = 3
+    local notes = {}
+    if S.ctl then
+      notes[#notes + 1] = fastCtlCall("EndActionMotionOwnership", char)
+      notes[#notes + 1] = fastCtlCall("ReleaseWalking", char)
+      notes[#notes + 1] = fastCtlCall("Resume", char)
+    else
+      notes[#notes + 1] = "no ctl"
+    end
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then
+      pcall(function()
+        if hum:GetState() ~= Enum.HumanoidStateType.Running then
+          hum:ChangeState(Enum.HumanoidStateType.Running)
+        end
+      end)
+    end
+    pushRing(S.standLog, string.format("%.2f stage3 t=%.2f %s", now % 1000, t, table.concat(notes, " ")))
+  end
+end
+
+-- unlimited stamina while ON (the game's own Sprint module)
+local SPRINT_PATH = "Client.Gameplay.Player.Sprint"
+local function applyStamina()
+  local mod = requirePath(SPRINT_PATH)
+  if type(mod) ~= "table" or type(mod.SetUnlimitedStamina) ~= "function" then
+    S.stamNote = "no sprint module"
+    return
+  end
+  local ok, err = pcall(mod.SetUnlimitedStamina, "IllegalGK", S.on == true)
+  S.stamNote = ok and ("unlimited=" .. tostring(S.on)) or ("err " .. tostring(err):sub(1, 60))
+end
+
 local function scanText()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
@@ -998,6 +1176,17 @@ local function scanText()
   add("shootClient=" .. tostring(S.punchShootPath))
   add("ANIM: note=" .. tostring(S.animNote) .. " hooked=" .. tostring(S.animChar ~= nil)
     .. " noStandup=" .. tostring(S.noStandup) .. " kills=" .. tostring(S.standupKills) .. " stateKills=" .. tostring(S.stateKills))
+  add("FAST STANDUP: on=" .. tostring(S.noStandup) .. " const=" .. tostring(S.diveConstNote)
+    .. " restores=" .. tostring(S.fastRestores) .. " stops=" .. tostring(S.fastStops) .. " stage=" .. tostring(S.fastStage))
+  do
+    local ids = {}
+    for k in pairs(S.diveAnimIds) do ids[#ids + 1] = k end
+    add("DIVE ANIM IDS(" .. #ids .. ")=" .. table.concat(ids, ", "))
+  end
+  add("DIVE CONSTS: " .. diveConstsText())
+  add("STAMINA: " .. tostring(S.stamNote))
+  add("STAND LOG(" .. #S.standLog .. "):")
+  for i = math.max(1, #S.standLog - 10), #S.standLog do add("  " .. S.standLog[i]) end
   add("ANIM LOG(" .. #S.animLog .. "):")
   for i = math.max(1, #S.animLog - 16), #S.animLog do add("  " .. S.animLog[i]) end
   add("STATE LOG(" .. #S.stateLog .. "):")
@@ -1091,9 +1280,9 @@ local function refresh()
   local pv = tostring(S.punchNote or "-")
   if #pv > 40 then pv = pv:sub(1, 40) end
   ui.status.Text = role .. "  " .. dmg .. "  pin " .. tostring(S.pinFixes) .. "\ndive: " .. dv .. "\npunch: " .. pv
-    .. "\nstandup: " .. (S.noStandup and ("OFF (" .. tostring(S.standupKills) .. " anims, " .. tostring(S.stateKills) .. " states)") or "ON")
+    .. "\nstandup: " .. (S.noStandup and ("FAST " .. tostring(S.fastRestores) .. " dives, " .. tostring(S.fastStops) .. " anims, " .. tostring(S.diveConstNote)) or "OFF")
   if ui.btnStand then
-    ui.btnStand.Text = "NO STANDUP: " .. (S.noStandup and "ON" or "OFF")
+    ui.btnStand.Text = "FAST STANDUP: " .. (S.noStandup and "ON" or "OFF")
     ui.btnStand.BackgroundColor3 = S.noStandup and Color3.fromRGB(40, 90, 150) or Color3.fromRGB(48, 55, 72)
   end
 end
@@ -1125,6 +1314,7 @@ local function buildUi()
   local ui = {}
   ui.toggle = makeBtn(frame, "GK ANYWHERE: ON", 30, function()
     S.on = not S.on
+    pcall(applyStamina)
     refresh()
   end)
   ui.btnScan = makeBtn(frame, "SCAN (copy to clipboard)", 62, function()
@@ -1139,7 +1329,7 @@ local function buildUi()
     if not okP then S.errs += 1 S.lastErr = tostring(errP) end
     refresh()
   end)
-  ui.btnStand = makeBtn(frame, "NO STANDUP: ON", 126, function()
+  ui.btnStand = makeBtn(frame, "FAST STANDUP: ON", 126, function()
     S.noStandup = not S.noStandup
     refresh()
   end)
@@ -1220,6 +1410,11 @@ local function tick()
   if char then
     watchAttr(char)
     if S.animChar ~= char then installAnimHook(char) end
+    fastStandTick(now, char)
+    if now >= S.stamNext then
+      S.stamNext = now + 1.5
+      applyStamina()
+    end
     if not S.ctl then installWalkBlock() end
     if not S.roleMod then installRoleHook() end
     if S.on then installPredWrap() end
@@ -1269,6 +1464,7 @@ local function bindKeys()
       if processed then return end
       if input.KeyCode == Enum.KeyCode.G then
         S.on = not S.on
+        pcall(applyStamina)
         refresh()
       elseif input.KeyCode == Enum.KeyCode.P then
         if S.on then
@@ -1288,6 +1484,8 @@ end
 
 function unload()
   S.alive = false
+  S.on = false
+  pcall(applyStamina)
   for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
   S.conns = {}
   if env.IllegalGKStop == unload then env.IllegalGKStop = nil end
