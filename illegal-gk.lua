@@ -6,9 +6,13 @@
 --  v4: SCAN also sniffs game remotes (what the server/game send when you
 --  really become keeper), ProximityPrompts, keeper value objects, the
 --  attribute change log, and every keeper-ish MatchSettings function.
+--  v5: SCAN now find out WHO walks you: it wrap the game's
+--  CharacterControllers.SetMoveCommand, record which module call it and block
+--  keeper-positioning calls while ON, log the controller's move command +
+--  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "4"
+local VERSION = "5"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -25,6 +29,9 @@ local S = {
   setterTried = {}, setterNote = "-",
   scanTest = "-",
   selfSet = false,
+  ctl = nil, ctlOrig = nil, wrapNote = "-", ctlTried = 0,
+  moveCalls = 0, walkBlock = 0, moveSrc = {}, moveLog = {},
+  posLog = {}, nextPosLog = 0,
   attrLog = {},
   outLog = {}, inLog = {},
   inHook = false, hookErr = "none", hookOk = false,
@@ -32,6 +39,18 @@ local S = {
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
+local CTL_PATH = "Modules.Characters.CharacterControllers"
+local KEEPER_MOD_PATHS = {
+  "Modules.Gameplay.GoalkeeperPositioning",
+  "Modules.Gameplay.GoalkeeperPrediction",
+  "Client.Gameplay.Player.GoalkeeperRole",
+  "Modules.Actions.GoalkeeperActions",
+  "Modules.Actions.GoalkeeperDive",
+  "Modules.Actions.GoalkeeperDiveAssist",
+  "Modules.Actions.GoalkeeperCatch",
+  "Modules.Actions.GoalkeeperDiveReplication",
+  "Client.Gameplay.Actions.GoalkeeperDivePresentation",
+}
 local SKIP = {
   MovementUpdate = true, MovementSnapshot = true, MovementCorrection = true,
   MovementRehandshake = true, DiagnosticPing = true, StreamStall = true,
@@ -61,6 +80,87 @@ local function matchFn(name, arg)
   local ok, res = pcall(matchMod[name], arg)
   if ok and type(res) == "boolean" then return res end
   return nil
+end
+
+local function requirePath(path)
+  local ok, mod = pcall(function()
+    local node = RS
+    for part in string.gmatch(path, "[^.]+") do
+      node = node and node:FindFirstChild(part)
+      if not node then return nil end
+    end
+    if not node or not node:IsA("ModuleScript") then return nil end
+    return require(node)
+  end)
+  if ok then return mod end
+  return nil
+end
+
+-- wrap the game's CharacterControllers.SetMoveCommand so we can see (and while
+-- GK ANYWHERE is ON, block) the keeper-positioning auto-walk.
+local function installWalkBlock()
+  local now = os.clock()
+  if S.ctl then return end
+  if now < S.ctlTried + 1 then return end
+  S.ctlTried = now
+  local ctl = requirePath(CTL_PATH)
+  if not ctl then S.wrapNote = "no module"; return end
+  S.ctl = ctl
+  local orig = ctl.SetMoveCommand
+  if type(orig) ~= "function" then S.wrapNote = "no SetMoveCommand"; return end
+  S.ctlOrig = orig
+  local okW, errW = pcall(function()
+    ctl.SetMoveCommand = function(character, dir, ...)
+      S.moveCalls += 1
+      local okD, dSrc, dLine, dName = false, nil, nil, nil
+      if type(debug) == "table" and type(debug.info) == "function" then
+        okD, dSrc, dLine, dName = pcall(debug.info, 3, "sln")
+      end
+      local src = "?" .. ":" .. tostring(dLine or 0) .. " " .. tostring(dName or "?")
+      if okD and dSrc then src = tostring(dSrc) .. ":" .. tostring(dLine or 0) .. " " .. tostring(dName or "?") end
+      local lsrc = string.lower(src)
+      local keeperCall = (lsrc:find("keeper", 1, true) ~= nil) or (lsrc:find("goalkeeper", 1, true) ~= nil)
+      S.moveSrc[src] = (S.moveSrc[src] or 0) + 1
+      if S.on and keeperCall then
+        S.walkBlock += 1
+        if #S.moveLog < 14 then
+          S.moveLog[#S.moveLog + 1] = string.format("%.1f BLOCK %s v=%s", os.clock() % 1000, src, tostring(dir))
+        end
+        return
+      end
+      if #S.moveLog < 14 and S.moveCalls % 20 == 1 then
+        S.moveLog[#S.moveLog + 1] = string.format("%.1f pass %s v=%s", os.clock() % 1000, src, tostring(dir))
+      end
+      return orig(character, dir, ...)
+    end
+  end)
+  if okW then S.wrapNote = "wrapped" else S.wrapNote = "wrap err: " .. tostring(errW) end
+end
+
+local function dumpMod(path)
+  local mod = requirePath(path)
+  if not mod then return nil end
+  if type(mod) ~= "table" then return path .. " -> " .. typeof(mod) end
+  local keys, n = {}, 0
+  for k, v in pairs(mod) do
+    n += 1
+    if n <= 44 then
+      local sv = tostring(k) .. ":" .. typeof(v)
+      if type(v) == "boolean" or type(v) == "number" or type(v) == "string" then sv = sv .. "=" .. tostring(v) end
+      keys[#keys + 1] = sv
+    end
+  end
+  table.sort(keys)
+  return path .. " (" .. n .. "): " .. table.concat(keys, ", ")
+end
+
+local function scanKeeperModules()
+  local out = {}
+  for _, p in ipairs(KEEPER_MOD_PATHS) do
+    local ok, line = pcall(dumpMod, p)
+    if ok and line then out[#out + 1] = line end
+  end
+  return out
 end
 
 -- compact one-line description of a value (for the remote sniffer)
@@ -309,6 +409,17 @@ local function scanText()
     add("TEST flag flip: " .. S.scanTest)
   end
   add("hook=" .. tostring(S.hookOk) .. " hookErr=" .. tostring(S.hookErr) .. " outN=" .. tostring(S.outN) .. " inN=" .. tostring(S.inN))
+  add("WALK: wrap=" .. tostring(S.wrapNote) .. " ctl=" .. (S.ctl and "yes" or "no") .. " moveCalls=" .. tostring(S.moveCalls) .. " blocked=" .. tostring(S.walkBlock))
+  local srcKeys = {}
+  for k, v in pairs(S.moveSrc) do srcKeys[#srcKeys + 1] = tostring(v) .. "x " .. tostring(k) end
+  table.sort(srcKeys)
+  add("SetMoveCommand callers(" .. #srcKeys .. "): " .. (#srcKeys > 0 and table.concat(srcKeys, " | ") or "(none yet)"))
+  add("MOVE LOG(" .. #S.moveLog .. "):")
+  for _, l in ipairs(S.moveLog) do add("  " .. l) end
+  add("POS LOG(" .. #S.posLog .. "):")
+  for i = math.max(1, #S.posLog - 11), #S.posLog do add("  " .. S.posLog[i]) end
+  add("KEEPER MODULES:")
+  for _, l in ipairs(scanKeeperModules()) do add("  " .. l) end
   add("ATTR LOG(" .. #S.attrLog .. "):")
   for i = math.max(1, #S.attrLog - 14), #S.attrLog do add("  " .. S.attrLog[i]) end
   add("OUT remotes(" .. #S.outLog .. "):")
@@ -476,12 +587,30 @@ local function tick()
   local char = player.Character
   if char then
     watchAttr(char)
+    if not S.ctl then installWalkBlock() end
     if S.on then
       pinKeeper(char)
       if now >= S.lastPin + 1 then
         S.lastPin = now
         readState()
         trySetters(char)
+      end
+    end
+    if now >= S.nextPosLog then
+      S.nextPosLog = now + 0.25
+      local okP, root = pcall(function() return char:FindFirstChild("HumanoidRootPart") end)
+      if okP and root then
+        local cmd = "(no ctl)"
+        local gmc = S.ctl and S.ctl.GetMoveCommand
+        if type(gmc) == "function" then
+          local okC, mc = pcall(gmc, char)
+          if okC then cmd = tostring(mc) end
+        end
+        local md = "?"
+        local okH, hum = pcall(function() return char:FindFirstChildOfClass("Humanoid") end)
+        if okH and hum then md = tostring(hum.MoveDirection) end
+        S.posLog[#S.posLog + 1] = string.format("%.1f pos=%s cmd=%s md=%s", now % 1000, tostring(root.Position), cmd, md)
+        if #S.posLog > 24 then table.remove(S.posLog, 1) end
       end
     end
   end
