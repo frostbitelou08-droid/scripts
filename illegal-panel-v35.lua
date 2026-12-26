@@ -11,7 +11,7 @@ local player = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 if type(env.IllegalPanelStop) == "function" then pcall(env.IllegalPanelStop) end
 if type(env.IllegalDodgeStop) == "function" then pcall(env.IllegalDodgeStop) end
-local VERSION = "35"
+local VERSION = "36"
 
 local TUNE = {
   TickRate = 20,
@@ -46,6 +46,8 @@ local TUNE = {
   KeeperDiveReach = 5.5,
   FieldReach = 2.6,
   Jump = { lead = 0.3, radius = 3.5, heightMin = 1.0, heightMax = 6.0, cooldown = 0.7, hold = 0.16 },
+  Dive = { minDist = 2.5, maxDist = 26, maxY = 8, cooldown = 0.55, releaseAt = 0.42, animStopAt = 0.28, rearmAt = 0.75, inputReleaseAt = 0.14 },
+  CarryJump = { range = 6.5, cooldown = 0.9, hold = 0.14 },
   Pass = { minDist = 8, maxDist = 65, lane = 4, lead = 0.25, leadCap = 4, cooldown = 1.1 },
   Dribble = { range = 9, cooldown = 0.4, hold = 0.115 },
   Sprint = { carryGap = 8 },
@@ -61,12 +63,13 @@ local TUNE = {
 local cfg = {
   debug = false, dryRun = false, flick = true, pass = true, tackle = true, jump = true, sprint = true,
   gkRush = true, evade = true, runs = true, follow = true, ego = false, speed = true, items = true, aggression = 1,
+  dive = true, carryJump = true,
 }
 
 local C = {
   CONFIG_FILE = "illegal-bot-v35-config.json",
   POWER_FILE = "illegal-bot-v35-power.json",
-  CFG_KEYS = { "debug", "dryRun", "flick", "pass", "tackle", "jump", "sprint", "gkRush", "evade", "runs", "follow", "ego", "speed", "items", "aggression" },
+  CFG_KEYS = { "debug", "dryRun", "flick", "pass", "tackle", "jump", "sprint", "gkRush", "evade", "runs", "follow", "ego", "speed", "items", "aggression", "dive", "carryJump" },
   AGGRESSION = { "NORMAL", "AGGRESSIVE", "CAUTIOUS" },
   STATE_HOLD = { CARRY = 0.25, DEFEND = 0.25, OPEN = 0.30, MARK = 0.35, CHASE = 0.15 },
   MODULES = {
@@ -79,7 +82,12 @@ local C = {
     controllers = "Modules.Characters.CharacterControllers",
     renderer = "Client.Gameplay.Ball.Renderer",
     sprint = "Client.Gameplay.Player.Sprint",
+    gkRole = "Client.Gameplay.Player.GoalkeeperRole",
+    gkDive = "Modules.Actions.GoalkeeperDive",
+    gkPres = "Client.Gameplay.Actions.GoalkeeperDivePresentation",
   },
+  DIVE_TIMINGS = { MovementRestoreStartsAtSeconds = 0.40, MovementRestoreSeconds = 0.12, AnimationStopSeconds = 0.50, AnimationStopFadeSeconds = 0.08, CaughtMovementRestoreStartsAtSeconds = 0.35, CaughtAnimationStopSeconds = 0.50, RepeatDelaySeconds = 0.35, ServerRagdollBufferSeconds = 0.15, LateKnockStartsAtSeconds = 0.08 },
+  DIVE_ACTIONS = { "Dive", "GoalkeeperDive", "KeeperDive" },
   SHOOT_PATHS = { "Client.Gameplay.Actions.Shoot", "Client.Gameplay.Actions.Kick", "Modules.Actions.Kick" },
   ACTIONS = {
     shot = { "Shoot", "Kick", "KickCharge", "ShootCharge" },
@@ -101,7 +109,7 @@ local UI = { toggles = {}, invertGoal = false, lastStatus = "", lastDebug = "", 
 local K = {
   held = {}, taps = {}, heldKeys = {}, moveChar = nil, ownedMove = nil,
   sprintHeld = false, sprintMethod = nil, lastSprintRefresh = 0, lastDodge = -10,
-  vim = nil, hasKeypress = false,
+  vim = nil, hasKeypress = false, diveInput = nil,
 }
 
 local W = {
@@ -109,7 +117,7 @@ local W = {
   keeperDives = {},
   deadBallUntil = 0, deadBallReason = "",
   lastDefensiveKick = -10, nextDefensiveChoice = 0,
-  centerRecovery = false,
+  centerRecovery = false, keeperOrig = {},
 }
 
 local SHOT = {
@@ -135,6 +143,8 @@ local S = {
   recovering = {}, stuck = { x = 0, z = 0, t = 0, nextNudge = 0 },
   connections = {}, heartbeat = nil, keyConnection = nil, moveConnection = nil, simConnection = nil,
   carrying = false, speedHumanoid = nil, speedBefore = nil, speedSet = nil,
+  diveStart = -99, diveStage = 0, diveCooldownUntil = 0, diveHits = 0, diveFails = 0, diveNote = "", diveTimingsDone = false,
+  diveAnimIds = nil, diveRetry = nil, rolePinnedFor = nil, rolePinnedAt = 0, carryJumpAt = -10, lastEvadeJump = -10, evadeDir = nil,
 }
 
 local DBG = { mode = "", clearance = nil, required = nil, heldFor = 0, flickSafe = nil, ownKeeperSafe = nil, plan = nil, note = "" }
@@ -430,6 +440,228 @@ end
 
 
 -- ============================================================
+--  DIVE (keeper lunge while chasing) + EVADE JUMP  (v36)
+-- ============================================================
+
+AI.patchDiveTimings = function()
+  if S.diveTimingsDone then return end
+  local mod = M.get("gkDive")
+  if type(mod) ~= "table" or type(mod.Constants) ~= "table" then return end
+  local c = mod.Constants
+  for k, v in pairs(C.DIVE_TIMINGS) do
+    pcall(function() if type(c[k]) == "number" then c[k] = v end end)
+  end
+  S.diveTimingsDone = true
+end
+
+AI.pinKeeper = function(character)
+  if not character then return end
+  pcall(function() character:SetAttribute("ActiveGoalkeeper", true) end)
+  local role = M.get("gkRole")
+  if type(role) == "table" then
+    if type(role.IsDiveControl) == "function" and not S.roleDiveWrapped then
+      S.roleDiveWrapped = true
+      pcall(function() role.IsDiveControl = function(...) return true end end)
+    end
+    if type(role.IsGoalkeeper) == "function" and not S.roleGkWrapped then
+      S.roleGkWrapped = true
+      pcall(function() role.IsGoalkeeper = function(...) return true end end)
+    end
+    if type(role.UpdateControlState) == "function" then pcall(role.UpdateControlState) end
+  end
+  local match = M.get("match")
+  if type(match) == "table" then
+    for _, fnName in ipairs({ "IsGoalkeeperCharacter", "IsGoalkeeper", "IsGoalkeeperPlayer", "IsGoalkeeperDamageEnabled", "AreGoalkeeperPathsEnabled", "IsGoalkeeperZoneMode" }) do
+      if type(match[fnName]) == "function" and not W.keeperOrig[fnName] then
+        W.keeperOrig[fnName] = match[fnName]
+        pcall(function() match[fnName] = function(...) return true end end)
+      end
+    end
+  end
+end
+
+AI.diveInputMake = function()
+  local controls = M.cache.controls
+  if not (controls and type(controls.CreateInput) == "function") then return nil end
+  for _, name in ipairs(C.DIVE_ACTIONS) do
+    local ok, input = pcall(controls.CreateInput, name)
+    if ok and input then
+      if type(input) == "table" and input.UserInputState == nil then
+        pcall(function() input.UserInputState = Enum.UserInputState.Begin end)
+      end
+      return input
+    end
+  end
+  return nil
+end
+
+AI.fireChaseDive = function(ctx)
+  local role = M.get("gkRole")
+  if type(role) ~= "table" or type(role.HandleInputBegan) ~= "function" then S.diveNote = "no gkRole"; return false end
+  AI.patchDiveTimings()
+  if S.rolePinnedFor ~= ctx.character or not S.rolePinnedAt or ctx.now - S.rolePinnedAt > 2 then
+    AI.pinKeeper(ctx.character)
+    S.rolePinnedFor = ctx.character
+    S.rolePinnedAt = ctx.now
+  end
+  local input = AI.diveInputMake()
+  if not input then S.diveNote = "no Dive input"; return false end
+  local ok = pcall(role.HandleInputBegan, input, false)
+  K.diveInput = input
+  task.delay(TUNE.Dive.inputReleaseAt, function()
+    if K.diveInput == input then
+      K.diveInput = nil
+      if type(role.HandleInputEnded) == "function" then pcall(role.HandleInputEnded, input, false) end
+      if type(input) == "table" then pcall(function() input.UserInputState = Enum.UserInputState.End end) end
+    end
+  end)
+  S.diveStart = ctx.now
+  S.diveStage = 0
+  S.diveRetry = nil
+  S.diveCooldownUntil = ctx.now + TUNE.Dive.cooldown
+  S.diveNote = ok and "dive -> gkRole" or "dive call failed"
+  return ok
+end
+
+AI.stopDiveAnims = function(character)
+  local diveMod = M.get("gkDive")
+  if not S.diveAnimIds then
+    local ids = {}
+    S.diveAnimIds = ids
+    local function collect(t, depth)
+      if type(t) ~= "table" or depth > 3 then return end
+      for _, v in pairs(t) do
+        if type(v) == "string" then ids[v] = true
+        elseif type(v) == "number" then ids["rbxassetid://" .. tostring(v)] = true
+        elseif type(v) == "table" then collect(v, depth + 1) end
+      end
+    end
+    if type(diveMod) == "table" then
+      pcall(collect, diveMod.AnimationIds, 0)
+      pcall(collect, diveMod.CaughtAnimationIds, 0)
+    end
+  end
+  local hum = character and character:FindFirstChildOfClass("Humanoid")
+  local animator = character and (character:FindFirstChildOfClass("Animator") or (hum and hum:FindFirstChildOfClass("Animator")))
+  if not animator then return end
+  local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+  if not ok or type(tracks) ~= "table" then return end
+  for _, tr in ipairs(tracks) do
+    local okA, an = pcall(function() return tr.Animation end)
+    local aid = okA and an and tostring(an.AnimationId) or ""
+    if aid ~= "" and S.diveAnimIds[aid] then pcall(function() tr:Stop(0.05) end) end
+  end
+end
+
+AI.freeControl = function(character)
+  if not character then return end
+  local ctl = M.get("controllers")
+  if type(ctl) == "table" then
+    for _, fnName in ipairs({ "EndActionMotionOwnership", "ReleaseWalking", "Resume" }) do
+      if type(ctl[fnName]) == "function" then
+        local ok = pcall(ctl[fnName], character)
+        if not ok then pcall(ctl[fnName]) end
+      end
+    end
+  end
+  local hum = character:FindFirstChildOfClass("Humanoid")
+  if hum then
+    pcall(function()
+      local st = hum:GetState()
+      if st ~= Enum.HumanoidStateType.Running and st ~= Enum.HumanoidStateType.Jumping and st ~= Enum.HumanoidStateType.Freefall then
+        hum:ChangeState(Enum.HumanoidStateType.Running)
+      end
+    end)
+  end
+end
+
+AI.diveTick = function()
+  if (S.diveStart or -99) < 0 then return end
+  local now = os.clock()
+  local t = now - S.diveStart
+  if t > 1.6 then S.diveStart = -99 return end
+  local character = player.Character
+  if not character then S.diveStart = -99 return end
+  if S.diveStage < 1 and t >= 0.06 then
+    S.diveStage = 1
+    local diveMod = M.get("gkDive")
+    local started = false
+    if type(diveMod) == "table" and type(diveMod.GetRepeatDelayRemaining) == "function" then
+      local ok, remain = pcall(diveMod.GetRepeatDelayRemaining)
+      started = ok and type(remain) == "number" and remain > 0
+    end
+    if started then
+      S.diveHits = (S.diveHits or 0) + 1
+    else
+      local role = M.get("gkRole")
+      if type(role) == "table" and type(role.Dive) == "function" and not S.diveRetry then
+        S.diveRetry = true
+        local okD = pcall(role.Dive)
+        S.diveNote = okD and "dive -> role.Dive()" or "role.Dive err"
+        if okD then S.diveHits = (S.diveHits or 0) + 1 end
+      else
+        S.diveFails = (S.diveFails or 0) + 1
+        S.diveNote = "dive not started"
+      end
+    end
+  end
+  if S.diveStage < 2 and t >= TUNE.Dive.animStopAt then
+    S.diveStage = 2
+    AI.stopDiveAnims(character)
+    local pres = M.get("gkPres")
+    if type(pres) == "table" and type(pres.Stop) == "function" then
+      local okP = pcall(pres.Stop, character)
+      if not okP then pcall(pres.Stop) end
+    end
+  end
+  if S.diveStage < 3 and t >= TUNE.Dive.releaseAt then
+    S.diveStage = 3
+    AI.freeControl(character)
+  end
+  if S.diveStage < 4 and t >= TUNE.Dive.rearmAt then
+    S.diveStage = 4
+    AI.freeControl(character)
+    S.diveStart = -99
+  end
+end
+
+AI.ballJump = function(ctx)
+  if not cfg.carryJump then return end
+  local now = ctx.now
+  if now - (S.carryJumpAt or -10) < TUNE.CarryJump.cooldown then return end
+  if SHOT.chargingShot or K.held.shot then return end
+  local hum = ctx.humanoid
+  if not hum or hum.FloorMaterial == Enum.Material.Air then return end
+  local nearest = math.huge
+  for _, item in ipairs(ctx.snap.opponents) do
+    local d = item.dist or W.flat(item.pos - ctx.root.Position).Magnitude
+    if d < nearest then nearest = d end
+  end
+  if nearest > TUNE.CarryJump.range and (S.lastEvadeJump or -10) < now - 0.25 then return end
+  S.carryJumpAt = now
+  if cfg.dryRun then DBG.note = "Ball jump (dry)" return end
+  AI.contestJump(hum, true, TUNE.CarryJump.hold)
+  DBG.note = "Ball jump"
+end
+
+AI.evadeRespond = function(character, root, now)
+  local hum = character and character:FindFirstChildOfClass("Humanoid")
+  local jumped = false
+  if cfg.jump and hum and hum.FloorMaterial ~= Enum.Material.Air and now - (S.lastEvadeJump or -10) >= 0.5 then
+    S.lastEvadeJump = now
+    S.carryJumpAt = now
+    AI.contestJump(hum, true, TUNE.CarryJump.hold)
+    jumped = true
+  end
+  if S.evadeDir and S.evadeDir.Magnitude > 0.1 then
+    W.setMove(character, S.evadeDir.Unit)
+  end
+  if not jumped then K.fireDodge() end
+  S.lastDodge = now
+  DBG.note = "Evade: " .. (jumped and "JUMP+SIDE" or "DODGE")
+end
+
+-- ============================================================
 --  WORLD / PERCEPTION
 -- ============================================================
 
@@ -521,8 +753,9 @@ W.isKeeper = function(actor)
   local match = M.cache.match
   if match then
     for _, fnName in ipairs({ "IsGoalkeeperCharacter", "IsGoalkeeper", "IsGoalkeeperPlayer" }) do
-      if type(match[fnName]) == "function" then
-        local ok, res = pcall(match[fnName], actor.Character or actor)
+      local fn = (W.keeperOrig and W.keeperOrig[fnName]) or match[fnName]
+      if type(fn) == "function" then
+        local ok, res = pcall(fn, actor.Character or actor)
         if ok then
           if res == true then return true end
           if res == false then return false end
@@ -1933,6 +2166,19 @@ AI.chase = function(ctx)
     target = ball + Vector3.new(bv.X * lead, 0, bv.Z * lead)
     if mode == "CHASE" then mode = "CHASE: LEAD" end
   end
+  if cfg.dive and (mode == "CHASE" or mode == "CHASE: LEAD")
+    and now >= (S.diveCooldownUntil or 0) and (now - (S.diveStart or -99)) > TUNE.Dive.rearmAt then
+    local ballDelta = W.flat(ball - root.Position)
+    local ballDist = ballDelta.Magnitude
+    local relY = ball.Y - root.Position.Y
+    if ballDist >= TUNE.Dive.minDist and ballDist <= TUNE.Dive.maxDist and relY >= -2.5 and relY <= TUNE.Dive.maxY then
+      local moveDir = W.flat(target - root.Position)
+      if moveDir.Magnitude > 0.1 and moveDir.Unit:Dot(ballDelta.Unit) > 0.5 then
+        W.setMove(ctx.character, moveDir.Unit)
+        if AI.fireChaseDive(ctx) then mode = "CHASE: DIVE" end
+      end
+    end
+  end
   if cfg.follow and now - SHOT.lastShot.time < TUNE.Follow.time and SHOT.lastShot.point and mode == "CHASE" then
     mode = "FOLLOW"
   end
@@ -2239,6 +2485,7 @@ AI.evadeTick = function()
   local character = player.Character
   local root = character and character:FindFirstChild("HumanoidRootPart")
   if not root then return end
+  S.evadeDir = nil
   local dodge = M.cache.dodge
   if not dodge then return end
   if type(dodge.IsDribbling) == "function" then
@@ -2267,6 +2514,9 @@ AI.evadeTick = function()
               local travel = W.slideTravelAt(math.clamp(age + 0.25, 0, W.slide.total))
               if along >= -1.5 and along <= travel + W.slide.boxHalf + 2.5 and lateral <= W.slide.boxHalf + 2.5 then
                 threat = true
+                local sideVec = Vector3.new(-direction.Z, 0, direction.X)
+                local sideSign = sideVec:Dot(W.flat(root.Position - r.Position)) >= 0 and 1 or -1
+                S.evadeDir = (sideVec * sideSign).Unit
                 break
               end
             end
@@ -2289,6 +2539,10 @@ AI.evadeTick = function()
           local facing = distance > 0.01 and dir.Magnitude > 0.01 and dir.Unit:Dot(offset.Unit) or 1
           if fresh and charged and distance <= 8 and facing >= 0.55 then
             threat = true
+            local shotDir = dir.Magnitude > 0.01 and dir.Unit or offset.Unit
+            local sideVec = Vector3.new(-shotDir.Z, 0, shotDir.X)
+            local sideSign = sideVec:Dot(offset) >= 0 and 1 or -1
+            S.evadeDir = sideVec * sideSign
             break
           end
         end
@@ -2296,8 +2550,8 @@ AI.evadeTick = function()
     end
   end
   if threat then
-    if cfg.dryRun then K.lastDodge = now; return end
-    K.fireDodge()
+    if cfg.dryRun then K.lastDodge = now; DBG.note = "Evade (dry)"; return end
+    AI.evadeRespond(character, root, now)
   end
 end
 
@@ -2312,6 +2566,7 @@ AI.tick = function()
   local fast = S.state == "CARRY" or S.state == "DEFEND" or S.state == "SHOOT" or S.state == "KEEPER"
   if now - (S.lastTick or 0) < 1 / (fast and TUNE.FastTickRate or TUNE.TickRate) then return end
   S.lastTick = now
+  pcall(AI.diveTick)
   if not cfg.sprint and K.sprintHeld then K.sprint(false) end
   local character = player.Character
   local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -2412,6 +2667,7 @@ AI.tick = function()
   end
   pcall(AI.itemsTick, ctx)
   AI.autoJump(ctx, carrying)
+  if carrying then AI.ballJump(ctx) end
   AI.antiStuck(ctx)
   DBG.render()
 end
@@ -2472,6 +2728,9 @@ AI.stop = function()
   SHOT.token += 1
   SHOT.finish()
   K.releaseAll()
+  if K.diveInput and type(M.cache.gkRole) == "table" and type(M.cache.gkRole.HandleInputEnded) == "function" then pcall(M.cache.gkRole.HandleInputEnded, K.diveInput, false) end
+  K.diveInput = nil
+  if (S.diveStart or -99) > 0 then pcall(AI.freeControl, player.Character) end
   W.stopMove()
   pcall(function() RunService:UnbindFromRenderStep("IllegalPanelShotCamera") end)
   env.FrostShotTarget = nil
@@ -2586,7 +2845,7 @@ UI.build = function()
     end)
   end
   UI.panel = Instance.new("Frame")
-  UI.panel.Size = UDim2.fromOffset(264, 500)
+  UI.panel.Size = UDim2.fromOffset(264, 556)
   UI.panel.Position = UDim2.fromOffset(20, 60)
   UI.panel.BackgroundColor3 = Color3.fromRGB(25, 28, 38)
   UI.panel.Parent = UI.gui
@@ -2631,6 +2890,8 @@ UI.build = function()
     { key = "pass", on = "PASS: ON", off = "PASS: OFF" },
     { key = "tackle", on = "TACKLE: ON", off = "TACKLE: OFF" },
     { key = "jump", on = "JUMP: ON", off = "JUMP: OFF" },
+    { key = "dive", on = "DIVE: ON", off = "DIVE: OFF" },
+    { key = "carryJump", on = "BALL JUMP: ON", off = "BALL JUMP: OFF" },
     { key = "sprint", on = "SPRINT: ON", off = "SPRINT: OFF" },
     { key = "gkRush", on = "GK RUSH: ON", off = "GK RUSH: OFF" },
     { key = "evade", on = "EVADE: ON", off = "EVADE: OFF" },
@@ -2662,15 +2923,15 @@ UI.build = function()
     table.insert(UI.toggles, def)
   end
 
-  UI.calibrateButton = UI.makeButton("CALIBRATE POWER", 8, 266, 248, 26, 14)
-  UI.resetPowerButton = UI.makeButton("RESET POWER MODEL", 8, 294, 248, 26, 14)
-  UI.stopButton = UI.makeButton("UNEXECUTE [H]", 8, 322, 248, 26, 14)
+  UI.calibrateButton = UI.makeButton("CALIBRATE POWER", 8, 322, 248, 26, 14)
+  UI.resetPowerButton = UI.makeButton("RESET POWER MODEL", 8, 350, 248, 26, 14)
+  UI.stopButton = UI.makeButton("UNEXECUTE [H]", 8, 378, 248, 26, 14)
   UI.calibrateButton.Activated:Connect(function() SHOT.startCalibration() end)
   UI.resetPowerButton.Activated:Connect(function() SHOT.resetPower() end)
   UI.stopButton.Activated:Connect(function() AI.stop() end)
 
   UI.curveStatus = Instance.new("TextLabel")
-  UI.curveStatus.Position = UDim2.fromOffset(8, 350)
+  UI.curveStatus.Position = UDim2.fromOffset(8, 406)
   UI.curveStatus.Size = UDim2.new(1, -16, 0, 24)
   UI.curveStatus.BackgroundTransparency = 1
   UI.curveStatus.TextColor3 = Color3.fromRGB(190, 200, 215)
@@ -2680,7 +2941,7 @@ UI.build = function()
   UI.curveStatus.Parent = UI.panel
 
   UI.debugLabel = Instance.new("TextLabel")
-  UI.debugLabel.Position = UDim2.fromOffset(8, 376)
+  UI.debugLabel.Position = UDim2.fromOffset(8, 432)
   UI.debugLabel.Size = UDim2.new(1, -16, 0, 118)
   UI.debugLabel.BackgroundTransparency = 1
   UI.debugLabel.TextColor3 = Color3.fromRGB(255, 235, 150)
@@ -2752,6 +3013,7 @@ DBG.render = function()
     table.insert(lines, "plan: " .. DBG.plan.mode .. " p=" .. string.format("%.2f", DBG.plan.probability) .. " flight=" .. string.format("%.2f", DBG.plan.flight))
   end
   table.insert(lines, "power: " .. string.format("%.0f+%.0f*h", SHOT.power.s0, SHOT.power.s1) .. (SHOT.power.calibrated and " (cal)" or " (def)"))
+  table.insert(lines, "dive: " .. (S.diveNote ~= "" and S.diveNote or "-") .. " hits=" .. tostring(S.diveHits or 0) .. " fails=" .. tostring(S.diveFails or 0))
   if DBG.note ~= "" then table.insert(lines, DBG.note) end
   local text = table.concat(lines, "\n")
   if UI.lastDebug ~= text then
@@ -2769,6 +3031,7 @@ cfg.load()
 SHOT.loadPower()
 UI.build()
 M.refresh(true)
+pcall(AI.patchDiveTimings)
 
 S.connectAttacks()
 pcall(function() RunService:BindToRenderStep("IllegalPanelShotCamera", Enum.RenderPriority.Camera.Value + 2, SHOT.cameraBind) end)
