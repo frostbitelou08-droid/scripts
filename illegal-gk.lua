@@ -1,5 +1,9 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v8
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v9
+--  v9: PUNCH TEST (tries every keeper-clear path, logs arity + full error +
+--  which one got a reply from the server), and NO STANDUP (kills the get-up
+--  animation after a keeper dive: humanoid GettingUp state + getup anim tracks).
+--  v8 header kept below:
 --  v8: keeper PUNCH fix. The punch (keeper clear) never worked because the
 --  game only send a normal Kick (Mode="Kick") which the server reject. v8 drive
 --  the game's own keeper clear (Modules.Actions.GoalkeeperActions: ClearBall /
@@ -38,7 +42,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "8"
+local VERSION = "9"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -68,6 +72,9 @@ local S = {
   predWrapped = 0, predOrig = {}, roleGkForced = false, predNote = "-",
   tackleRemote = nil, punchArmed = false, punchSent = nil, pendingPunch = nil,
   lastPunch = 0, punchNote = "-", punchLog = {}, punchFires = 0, punchTries = 0,
+  punchReplies = {}, punchLabel = nil, punchLabelAt = 0, punchShootPath = "-",
+  noStandup = true, animNote = "-", animChar = nil, animLog = {}, stateLog = {},
+  standupKills = 0, stateKills = 0, lastDiveSeen = -99,
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -318,6 +325,7 @@ local function recordFire(selfObj, ...)
   end
   if nm == "Tackle" or txt:find("ActionCommand", 1, true) or string.lower(txt):find("keeper", 1, true) or string.lower(txt):find("dive", 1, true) then
     local isDive = string.find(txt, 'Mode="GoalkeeperDive"', 1, true) ~= nil
+    if isDive then S.lastDiveSeen = os.clock() end
     if isDive and S.diveVerdict ~= "PENDING" then S.diveVerdict = "PENDING" S.diveAt = ctxNow() end
     if isDive then
       pushRing(S.tackLog, "OUT " .. nm .. " " .. string.gsub(txt, "\n", " ") .. "  @[" .. ctxNow() .. "]")
@@ -341,6 +349,7 @@ local function recordIncoming(nm, ...)
       local dirn = select(3, ...)
       S.diveVerdict = "ACCEPTED " .. kind .. " me?=" .. tostring(who == player.UserId) .. " dir=" .. tostring(dirn)
       S.diveAt = ctxNow()
+      S.lastDiveSeen = os.clock()
       pushRing(S.tackLog, "IN TackleEffect " .. kind .. " user=" .. tostring(who) .. " dir=" .. tostring(dirn))
     end
   end
@@ -356,6 +365,10 @@ local function recordIncoming(nm, ...)
       pushRing(S.tackLog, "IN " .. nm .. " " .. txt .. "  @[" .. ctxNow() .. "]")
     else
       pushRing(S.tackLog, "IN " .. nm .. " " .. txt)
+    end
+    if S.punchLabel and (os.clock() - (S.punchLabelAt or 0)) < 2.5 then
+      local rp = string.match(txt, 'Phase="[^"]*"') or "reply"
+      pushRing(S.punchReplies, S.punchLabel .. " => " .. rp)
     end
     local ph = string.match(txt, "Phase=[^,}]*") or ""
     local rn = string.match(txt, "Reason=[^,}]*") or ""
@@ -762,7 +775,15 @@ local function sendClearCmd(cmd)
   return fireTackle({ Protocol = "ActionCommand", Command = cmd })
 end
 
-local function tryKeeperClear(reason)
+local function fnArity(fn)
+  if type(debug) == "table" and type(debug.info) == "function" then
+    local okA, a1 = pcall(function() return debug.info(fn, "a") end)
+    if okA then return tostring(a1) end
+  end
+  return "?"
+end
+
+local function tryKeeperClear(reason, forceAll)
   local now = os.clock()
   if now < S.lastPunch + 0.30 then return false end
   S.lastPunch = now
@@ -775,8 +796,11 @@ local function tryKeeperClear(reason)
   local notes = {}
   local fired = false
   local function note(s) notes[#notes + 1] = s end
+  local function stopNow() return fired and not forceAll end
   local function callIt(label, fn, ...)
     if type(fn) ~= "function" then return nil end
+    S.punchLabel = label
+    S.punchLabelAt = os.clock()
     S.punchArmed = true
     S.punchSent = nil
     local res = table.pack(pcall(fn, ...))
@@ -794,64 +818,142 @@ local function tryKeeperClear(reason)
     else
       shown = "ERR " .. tostring(res[2])
     end
-    note(label .. " ok=" .. tostring(res[1]) .. " sent=" .. tostring(sent or "-") .. " res=" .. shown:sub(1, 200))
+    note(label .. " a=" .. fnArity(fn) .. " ok=" .. tostring(res[1]) .. " sent=" .. tostring(sent or "-") .. " res=" .. shown:sub(1, 160))
     if res[1] then return res[2] end
     return nil
   end
+  local function fireReturned(label, r)
+    if stopNow() then return end
+    if type(r) == "table" then
+      S.punchLabel = label
+      S.punchLabelAt = os.clock()
+      local okS = sendClearCmd(r)
+      note(label .. " -> sendClearCmd=" .. tostring(okS))
+    end
+  end
   if ga then
-    -- the game's own keeper-clear entry points, tried in order until one sends a Tackle
-    if not fired then
-      local r = callIt("ClearBall(char,aim)", ga.ClearBall, char, aim)
-      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
-    end
-    if not fired then
-      local r = callIt("ClearBall(char,aim,1)", ga.ClearBall, char, aim, 1)
-      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
-    end
-    if not fired then
-      local r = callIt("ClearBall(char)", ga.ClearBall, char)
-      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
-    end
-    if not fired then
-      local r = callIt("ClearBall(char,aim,0.4)", ga.ClearBall, char, aim, 0.4)
-      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
-    end
-    if not fired then
-      local r = callIt("GetClearCommand(char,aim)", ga.GetClearCommand, char, aim)
-      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
-    end
-    if not fired then
-      local r = callIt("GetClearCommand(char)", ga.GetClearCommand, char)
-      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
-    end
-    if not fired then
-      local r = callIt("GetClearCommand(char,aim,0.4)", ga.GetClearCommand, char, aim, 0.4)
-      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
-    end
-    if not fired then
-      callIt("GetClearTargetPosition(char)", ga.GetClearTargetPosition, char)
-      callIt("GetClearForwardDirection(char)", ga.GetClearForwardDirection, char)
-    end
+    if not stopNow() then fireReturned("ClearBall(char,aim)", callIt("ClearBall(char,aim)", ga.ClearBall, char, aim)) end
+    if not stopNow() then fireReturned("ClearBall(char,aim,1)", callIt("ClearBall(char,aim,1)", ga.ClearBall, char, aim, 1)) end
+    if not stopNow() then fireReturned("ClearBall(char)", callIt("ClearBall(char)", ga.ClearBall, char)) end
+    if not stopNow() then fireReturned("ClearBall(char,aim,0.4)", callIt("ClearBall(char,aim,0.4)", ga.ClearBall, char, aim, 0.4)) end
+    if not stopNow() then fireReturned("GetClearCommand(char,aim)", callIt("GetClearCommand(char,aim)", ga.GetClearCommand, char, aim)) end
+    if not stopNow() then fireReturned("GetClearCommand(char)", callIt("GetClearCommand(char)", ga.GetClearCommand, char)) end
+    if not stopNow() then fireReturned("GetClearCommand(char,aim,0.4)", callIt("GetClearCommand(char,aim,0.4)", ga.GetClearCommand, char, aim, 0.4)) end
+    if not stopNow() then callIt("GetClearTargetPosition(char)", ga.GetClearTargetPosition, char) end
+    if not stopNow() then callIt("GetClearForwardDirection(char)", ga.GetClearForwardDirection, char) end
+    if not stopNow() then callIt("TryKickCrowdingOpponent(char)", ga.TryKickCrowdingOpponent, char) end
+    if not stopNow() then callIt("StartJump(char)", ga.StartJump, char) end
   else
     note("no GoalkeeperActions module")
   end
-  if not fired and role and type(role.HandleInputBegan) == "function" then
-    local ctl = requirePath("Modules.Gameplay.Controls")
-    if ctl and type(ctl.CreateInput) == "function" then
-      for _, act in ipairs({ "Shoot", "Kick", "Clear", "Punch", "KeeperClear", "GoalkeeperClear" }) do
-        if fired then break end
-        local okI, input = pcall(function() return ctl.CreateInput(act) end)
-        if okI and input ~= nil then
-          callIt("role.HandleInputBegan(" .. act .. ")", role.HandleInputBegan, input, false)
+  local ctl = requirePath("Modules.Gameplay.Controls")
+  if not stopNow() and role and type(role.HandleInputBegan) == "function" and ctl and type(ctl.CreateInput) == "function" then
+    for _, act in ipairs({ "Shoot", "Kick", "ShootCharge", "KickCharge", "Clear", "Punch", "KeeperClear", "GoalkeeperClear" }) do
+      if stopNow() then break end
+      local okI, input = pcall(function() return ctl.CreateInput(act) end)
+      if okI and input ~= nil then
+        callIt("role.Began(" .. act .. ")", role.HandleInputBegan, input, false)
+        if not stopNow() and type(role.HandleInputEnded) == "function" then
+          callIt("role.Ended(" .. act .. ")", role.HandleInputEnded, input, false)
         end
       end
     end
   end
+  -- the game's own shoot/kick client (it may turn a keeper kick into the clear)
+  if not stopNow() and ctl and type(ctl.CreateInput) == "function" then
+    local sc = nil
+    for _, p in ipairs({ "Client.Gameplay.Actions.Shoot", "Client.Gameplay.Actions.Kick", "Modules.Actions.Kick", "Client.Gameplay.Actions.KickCharge" }) do
+      local m = requirePath(p)
+      if m and type(m.HandleInputBegan) == "function" then sc = m S.punchShootPath = p break end
+    end
+    if sc then
+      for _, act in ipairs({ "Shoot", "Kick", "ShootCharge", "KickCharge" }) do
+        if stopNow() then break end
+        local okI, input = pcall(function() return ctl.CreateInput(act) end)
+        if okI and input ~= nil then
+          callIt("shoot(" .. S.punchShootPath .. ").Began(" .. act .. ")", sc.HandleInputBegan, input, false)
+          if type(sc.HandleInputEnded) == "function" then
+            local endAct = act
+            if string.find(endAct, "Charge", 1, true) then
+              task.delay(0.45, function()
+                pcall(function() sc.HandleInputEnded(input, false) end)
+              end)
+            else
+              callIt("shoot.Ended(" .. endAct .. ")", sc.HandleInputEnded, input, false)
+            end
+          end
+        end
+      end
+    else
+      note("no shoot client module")
+    end
+  end
   local msg = reason .. ": " .. (fired and "SENT " or "none sent") .. " | " .. table.concat(notes, " | ")
-  if #msg > 700 then msg = msg:sub(1, 700) end
+  if #msg > 900 then msg = msg:sub(1, 900) .. "..." end
   S.punchNote = msg
   pushRing(S.punchLog, msg)
   return fired
+end
+
+-- ===== v9: kill the stand-up animation after a keeper dive =====
+local STANDUP_WORDS = {
+  "getup", "get up", "get_up", "standup", "stand up", "stand_up",
+  "gettingup", "getting up", "recover", "getted", "kneel", "rise",
+}
+local function isStandupName(name)
+  if type(name) ~= "string" then return false end
+  local ln = string.lower(name)
+  for _, w in ipairs(STANDUP_WORDS) do
+    if string.find(ln, w, 1, true) then return true end
+  end
+  return false
+end
+
+local function installAnimHook(char)
+  if S.animChar == char then return end
+  S.animChar = char
+  local notes = {}
+  local hum = char:FindFirstChildOfClass("Humanoid")
+  if hum then
+    local okC, conn = pcall(function()
+      return hum.StateChanged:Connect(function(oldS, newS)
+        local nn = string.gsub(tostring(newS), "Enum.HumanoidStateType.", "")
+        pushRing(S.stateLog, string.format("%.2f -> %s", os.clock() % 1000, nn))
+        if S.noStandup and newS == Enum.HumanoidStateType.GettingUp then
+          S.stateKills += 1
+          pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+          pushRing(S.stateLog, string.format("%.2f GettingUp killed", os.clock() % 1000))
+        end
+      end)
+    end)
+    if okC then S.conns[#S.conns + 1] = conn notes[#notes + 1] = "state" end
+  else
+    notes[#notes + 1] = "no-humanoid"
+  end
+  local animator = char:FindFirstChildOfClass("Animator") or (hum and hum:FindFirstChildOfClass("Animator"))
+  if not animator then
+    for _, d in ipairs(char:GetDescendants()) do
+      if d:IsA("Animator") then animator = d break end
+    end
+  end
+  if animator then
+    local okA, conn = pcall(function()
+      return animator.AnimationPlayed:Connect(function(track)
+        local okN, an = pcall(function() return track.Animation end)
+        local nm = okN and an and an.Name or "?"
+        local aid = okN and an and tostring(an.AnimationId) or "?"
+        pushRing(S.animLog, string.format("%.2f %s %s", os.clock() % 1000, tostring(nm), aid))
+        if S.noStandup and (isStandupName(nm) or isStandupName(aid)) then
+          S.standupKills += 1
+          pcall(function() track:Stop(0) end)
+        end
+      end)
+    end)
+    if okA then S.conns[#S.conns + 1] = conn notes[#notes + 1] = "anim" end
+  else
+    notes[#notes + 1] = "no-animator"
+  end
+  S.animNote = table.concat(notes, "+")
 end
 
 local function scanText()
@@ -890,7 +992,16 @@ local function scanText()
   add("PRED WRAP: " .. tostring(S.predNote) .. " roleGkForced=" .. tostring(S.roleGkForced))
   add("PUNCH: fires=" .. tostring(S.punchFires) .. " tries=" .. tostring(S.punchTries) .. " last=" .. tostring(S.punchNote))
   add("PUNCH LOG(" .. #S.punchLog .. "):")
-  for i = math.max(1, #S.punchLog - 6), #S.punchLog do add("  " .. S.punchLog[i]) end
+  for i = math.max(1, #S.punchLog - 5), #S.punchLog do add("  " .. S.punchLog[i]) end
+  add("PUNCH REPLIES(" .. #S.punchReplies .. "):")
+  for i = math.max(1, #S.punchReplies - 12), #S.punchReplies do add("  " .. S.punchReplies[i]) end
+  add("shootClient=" .. tostring(S.punchShootPath))
+  add("ANIM: note=" .. tostring(S.animNote) .. " hooked=" .. tostring(S.animChar ~= nil)
+    .. " noStandup=" .. tostring(S.noStandup) .. " kills=" .. tostring(S.standupKills) .. " stateKills=" .. tostring(S.stateKills))
+  add("ANIM LOG(" .. #S.animLog .. "):")
+  for i = math.max(1, #S.animLog - 16), #S.animLog do add("  " .. S.animLog[i]) end
+  add("STATE LOG(" .. #S.stateLog .. "):")
+  for i = math.max(1, #S.stateLog - 16), #S.stateLog do add("  " .. S.stateLog[i]) end
   add("DIVE VERDICT: " .. tostring(S.diveVerdict))
   add("DIVE CTX: " .. tostring(S.diveAt))
   add("GEOMETRY: " .. ctxNow())
@@ -980,6 +1091,11 @@ local function refresh()
   local pv = tostring(S.punchNote or "-")
   if #pv > 40 then pv = pv:sub(1, 40) end
   ui.status.Text = role .. "  " .. dmg .. "  pin " .. tostring(S.pinFixes) .. "\ndive: " .. dv .. "\npunch: " .. pv
+    .. "\nstandup: " .. (S.noStandup and ("OFF (" .. tostring(S.standupKills) .. " anims, " .. tostring(S.stateKills) .. " states)") or "ON")
+  if ui.btnStand then
+    ui.btnStand.Text = "NO STANDUP: " .. (S.noStandup and "ON" or "OFF")
+    ui.btnStand.BackgroundColor3 = S.noStandup and Color3.fromRGB(40, 90, 150) or Color3.fromRGB(48, 55, 72)
+  end
 end
 
 local function buildUi()
@@ -990,7 +1106,7 @@ local function buildUi()
   pcall(function() gui.Parent = player:WaitForChild("PlayerGui") end)
   if not gui.Parent then pcall(function() gui.Parent = game:GetService("CoreGui") end) end
   local frame = Instance.new("Frame")
-  frame.Size = UDim2.new(0, 230, 0, 232)
+  frame.Size = UDim2.new(0, 230, 0, 300)
   frame.Position = UDim2.new(0, 20, 0, 140)
   frame.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
   frame.BorderSizePixel = 0
@@ -1018,19 +1134,23 @@ local function buildUi()
     pcall(function() writefile("illegal-gk-scan.txt", text) end)
     refresh()
   end)
-  ui.btnPunch = makeBtn(frame, "PUNCH (keeper clear) [P]", 94, function()
-    local okP, errP = pcall(tryKeeperClear, "button")
+  ui.btnPunch = makeBtn(frame, "PUNCH TEST (all clear paths) [P]", 94, function()
+    local okP, errP = pcall(tryKeeperClear, "button", true)
     if not okP then S.errs += 1 S.lastErr = tostring(errP) end
     refresh()
   end)
-  ui.btnUnload = makeBtn(frame, "UNLOAD [H]", 126, function()
+  ui.btnStand = makeBtn(frame, "NO STANDUP: ON", 126, function()
+    S.noStandup = not S.noStandup
+    refresh()
+  end)
+  ui.btnUnload = makeBtn(frame, "UNLOAD [H]", 158, function()
     S.alive = false
     if env.IllegalGKStop == unload then env.IllegalGKStop = nil end
     pcall(function() gui:Destroy() end)
   end)
   local status = Instance.new("TextLabel")
-  status.Size = UDim2.new(1, -20, 0, 76)
-  status.Position = UDim2.new(0, 10, 0, 158)
+  status.Size = UDim2.new(1, -20, 0, 130)
+  status.Position = UDim2.new(0, 10, 0, 192)
   status.BackgroundTransparency = 1
   status.TextColor3 = Color3.fromRGB(190, 205, 230)
   status.TextSize = 12
@@ -1099,6 +1219,7 @@ local function tick()
   local char = player.Character
   if char then
     watchAttr(char)
+    if S.animChar ~= char then installAnimHook(char) end
     if not S.ctl then installWalkBlock() end
     if not S.roleMod then installRoleHook() end
     if S.on then installPredWrap() end
@@ -1151,7 +1272,7 @@ local function bindKeys()
         refresh()
       elseif input.KeyCode == Enum.KeyCode.P then
         if S.on then
-          local okP, errP = pcall(tryKeeperClear, "key P")
+          local okP, errP = pcall(tryKeeperClear, "key P", true)
           if not okP then S.errs += 1 S.lastErr = tostring(errP) end
           refresh()
         end
