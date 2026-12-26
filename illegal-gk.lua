@@ -1,5 +1,14 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v6
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v7
+--  v7: the scans proved the server accept the keeper dive INSIDE the box and
+--  reject it outside, so v7 measure WHAT the gate is. Every dive (sent and
+--  answered) is logged together with your position, the ball position/velocity
+--  and your distance to the goal keeper parts (DIVE VERDICT + DIVE CTX lines in
+--  SCAN, and the dive line on the panel now say ACCEPTED / REJECTED).
+--  Keeper API probes now print the error text, and more keeper functions are
+--  probed (dive distance/travel/direction, positioning field directions, clear).
+--  the server answer TackleEffect "GoalkeeperDiveStarted" now count as ACCEPTED.
+--  v6 header kept below:
 --  v6: SCAN now find out WHY the server reject the keeper dive/punch:
 --  - full untruncated dump of the Tackle ActionCommand both ways
 --  - hooks the game's GoalkeeperRole module (HandleExecuteRejected, Dive,
@@ -21,7 +30,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "6"
+local VERSION = "7"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -47,6 +56,7 @@ local S = {
   outN = 0, inN = 0,
   tackLog = {}, roleLog = {}, verdict = "-",
   roleMod = nil, roleTried = 0, roleHookNote = "-",
+  diveVerdict = "-", diveAt = "",
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -235,6 +245,50 @@ local function pushRing(ring, line)
   if #ring > RING then table.remove(ring, 1) end
 end
 
+-- every Goalkeeper part in the map (team keeper home spots)
+local function findKeeperParts()
+  local out = {}
+  local okM, map = pcall(function() return game:GetService("Workspace"):FindFirstChild("Map") end)
+  if not okM or not map then return out end
+  local okD, data = pcall(function() return map:FindFirstChild("Data") end)
+  if not okD or not data then return out end
+  pcall(function()
+    for _, team in ipairs(data:GetChildren()) do
+      local gk = team:FindFirstChild("Goalkeeper")
+      if gk and gk:IsA("BasePart") then out[#out + 1] = { name = tostring(team.Name) .. ".Goalkeeper", pos = gk.Position } end
+      local pf = team:FindFirstChild("Positions")
+      local pk = pf and pf:FindFirstChild("Goalkeeper")
+      if pk and pk:IsA("BasePart") then out[#out + 1] = { name = tostring(team.Name) .. ".Positions.Goalkeeper", pos = pk.Position } end
+    end
+  end)
+  return out
+end
+
+-- one-line snapshot of where I am, where the ball is, how far the goal spots are
+local function ctxNow()
+  local parts = {}
+  local root = S.char and S.char:FindFirstChild("HumanoidRootPart")
+  local myPos = root and root.Position
+  if myPos then parts[#parts + 1] = string.format("me=%.1f,%.1f,%.1f", myPos.X, myPos.Y, myPos.Z) end
+  local okB, ball = pcall(function() return game:GetService("Workspace"):FindFirstChild("Ball") end)
+  if okB and ball and ball:IsA("BasePart") and myPos then
+    local bp = ball.Position
+    local bd = (bp - myPos).Magnitude
+    parts[#parts + 1] = string.format("ball=%.1f,%.1f,%.1f d=%.1f", bp.X, bp.Y, bp.Z, bd)
+  else
+    parts[#parts + 1] = "ball=nil"
+  end
+  local best, bestD = nil, nil
+  for _, kp in ipairs(findKeeperParts()) do
+    if myPos then
+      local d = (kp.pos - myPos).Magnitude
+      if (not bestD) or d < bestD then bestD = d best = kp.name end
+    end
+  end
+  if best then parts[#parts + 1] = string.format("home %s d=%.1f", best, bestD) end
+  return table.concat(parts, " ")
+end
+
 -- record outgoing remote calls (skip movement chatter)
 local function recordFire(selfObj, ...)
   local okN, nm = pcall(function() return selfObj.Name end)
@@ -245,7 +299,13 @@ local function recordFire(selfObj, ...)
   local okD, d = pcall(descDeep, ...)
   local txt = okD and d or "?"
   if nm == "Tackle" or txt:find("ActionCommand", 1, true) or string.lower(txt):find("keeper", 1, true) or string.lower(txt):find("dive", 1, true) then
-    pushRing(S.tackLog, "OUT " .. nm .. " " .. string.gsub(txt, "\n", " "))
+    local isDive = string.find(txt, 'Mode="GoalkeeperDive"', 1, true) ~= nil
+    if isDive and S.diveVerdict ~= "PENDING" then S.diveVerdict = "PENDING" S.diveAt = ctxNow() end
+    if isDive then
+      pushRing(S.tackLog, "OUT " .. nm .. " " .. string.gsub(txt, "\n", " ") .. "  @[" .. ctxNow() .. "]")
+    else
+      pushRing(S.tackLog, "OUT " .. nm .. " " .. string.gsub(txt, "\n", " "))
+    end
   end
 end
 
@@ -255,11 +315,30 @@ local function recordIncoming(nm, ...)
   S.inN += 1
   local okA, args = pcall(descArgs, ...)
   if nm ~= "Ping" then pushRing(S.inLog, nm .. "(" .. (okA and args or "?") .. ")") end
+  if nm == "TackleEffect" then
+    local raw = select(1, ...)
+    local kind = type(raw) == "string" and raw or ""
+    if string.find(kind, "GoalkeeperDive", 1, true) then
+      local who = select(2, ...)
+      local dirn = select(3, ...)
+      S.diveVerdict = "ACCEPTED " .. kind .. " me?=" .. tostring(who == player.UserId) .. " dir=" .. tostring(dirn)
+      S.diveAt = ctxNow()
+      pushRing(S.tackLog, "IN TackleEffect " .. kind .. " user=" .. tostring(who) .. " dir=" .. tostring(dirn))
+    end
+  end
   if nm == "Tackle" then
     local okD, d = pcall(descDeep, ...)
     local txt = okD and d or "?"
     txt = string.gsub(txt, "\n", " ")
-    pushRing(S.tackLog, "IN " .. nm .. " " .. txt)
+    if string.find(txt, 'Mode="GoalkeeperDive"', 1, true) then
+      if string.find(txt, "ExecuteRejected", 1, true) or string.find(txt, "StartRejected", 1, true) then
+        S.diveVerdict = "REJECTED " .. tostring(string.match(txt, 'Phase="[^"]*"'))
+        S.diveAt = ctxNow()
+      end
+      pushRing(S.tackLog, "IN " .. nm .. " " .. txt .. "  @[" .. ctxNow() .. "]")
+    else
+      pushRing(S.tackLog, "IN " .. nm .. " " .. txt)
+    end
     local ph = string.match(txt, "Phase=[^,}]*") or ""
     local rn = string.match(txt, "Reason=[^,}]*") or ""
     if ph ~= "" then S.verdict = string.gsub(ph, "string:", "") end
@@ -509,6 +588,8 @@ local function probeKeeperApi()
     if ok then
       local okD, d = pcall(deepVal, res, 0, nil)
       shown = okD and d or tostring(res)
+    else
+      shown = "ERR " .. tostring(res)
     end
     out[#out + 1] = "  " .. label .. " -> ok=" .. tostring(ok) .. " res=" .. shown
   end
@@ -530,10 +611,14 @@ local function probeKeeperApi()
     try("GoalkeeperDive.GetValidationDistanceRange()", dive.GetValidationDistanceRange)
     try("GoalkeeperDive.GetRepeatDelayRemaining()", dive.GetRepeatDelayRemaining)
     try("GoalkeeperDive.IsDiveConstraintActive()", dive.IsDiveConstraintActive)
+    try("GoalkeeperDive.GetDistance(char)", dive.GetDistance, char)
+    try("GoalkeeperDive.GetTravel(char)", dive.GetTravel, char)
+    try("GoalkeeperDive.GetWorldDirection(char)", dive.GetWorldDirection, char)
   end
   if pos then
     try("GoalkeeperPositioning.GetHomePosition(char)", pos.GetHomePosition, char)
     try("GoalkeeperPositioning.GetHomePosition()", pos.GetHomePosition)
+    try("GoalkeeperPositioning.GetFieldDirections(char)", pos.GetFieldDirections, char)
   end
   if acts then
     try("GoalkeeperActions.IsLanded(char)", acts.IsLanded, char)
@@ -582,6 +667,17 @@ local function scanText()
     local onRes = matchFn("IsGoalkeeperCharacter", char)
     S.scanTest = "cleared->" .. tostring(offRes) .. " (set ok=" .. tostring(ok1) .. "), set->" .. tostring(onRes) .. " (set ok=" .. tostring(ok2) .. ")"
     add("TEST flag flip: " .. S.scanTest)
+  end
+  add("DIVE VERDICT: " .. tostring(S.diveVerdict))
+  add("DIVE CTX: " .. tostring(S.diveAt))
+  add("GEOMETRY: " .. ctxNow())
+  add("KEEPER PARTS:")
+  do
+    local root = S.char and S.char:FindFirstChild("HumanoidRootPart")
+    for _, kp in ipairs(findKeeperParts()) do
+      local d = (root and root.Position) and (kp.pos - root.Position).Magnitude or -1
+      add(string.format("  %s pos=%.1f,%.1f,%.1f meDist=%.1f", kp.name, kp.pos.X, kp.pos.Y, kp.pos.Z, d))
+    end
   end
   add("hook=" .. tostring(S.hookOk) .. " hookErr=" .. tostring(S.hookErr) .. " outN=" .. tostring(S.outN) .. " inN=" .. tostring(S.inN))
   add("WALK: wrap=" .. tostring(S.wrapNote) .. " ctl=" .. (S.ctl and "yes" or "no") .. " moveCalls=" .. tostring(S.moveCalls) .. " blocked=" .. tostring(S.walkBlock))
@@ -656,7 +752,9 @@ local function refresh()
   ui.toggle.BackgroundColor3 = S.on and Color3.fromRGB(40, 90, 150) or Color3.fromRGB(48, 55, 72)
   local role = S.gk == true and "GK yes" or (S.gk == false and "GK NO" or "GK ?")
   local dmg = S.dmg == true and "immune" or (S.dmg == false and "hittable" or "dmg ?")
-  ui.status.Text = role .. "  " .. dmg .. "  pin " .. tostring(S.pinFixes) .. "\ndive: " .. tostring(S.verdict)
+  local dv = tostring(S.diveVerdict or "-")
+  if #dv > 30 then dv = dv:sub(1, 30) end
+  ui.status.Text = role .. "  " .. dmg .. "  pin " .. tostring(S.pinFixes) .. "\ndive: " .. dv
 end
 
 local function buildUi()
