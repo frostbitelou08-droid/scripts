@@ -18,7 +18,7 @@ if env.IllegalGKStop then pcall(env.IllegalGKStop) end
 local S = {
   alive = true, on = true,
   names = { ActiveGoalkeeper = true },
-  pinFixes = 0, lastPin = 0, errs = 0, lastErr = "",
+  pinFixes = 0, lastPin = 0, nextUi = 0, errs = 0, lastErr = "",
   gk = nil, dmg = nil, zone = nil, paths = nil,
   char = nil, ui = nil, conns = {},
   setterTried = {}, setterNote = "-",
@@ -254,6 +254,7 @@ local function buildUi()
   status.Text = "..."
   status.Parent = frame
   ui.status = status
+  ui.root = gui
   S.ui = ui
   refresh()
 end
@@ -286,7 +287,7 @@ local function bindKeys()
       elseif input.KeyCode == Enum.KeyCode.H then
         S.alive = false
         if env.IllegalGKStop == unload then env.IllegalGKStop = nil end
-        if S.ui and S.ui.status then pcall(function() S.ui.status.Parent:Destroy() end) end
+        if S.ui and S.ui.root then pcall(function() S.ui.root:Destroy() end) end
       end
     end)
   end)
@@ -298,7 +299,7 @@ function unload()
   for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
   S.conns = {}
   if env.IllegalGKStop == unload then env.IllegalGKStop = nil end
-  if S.ui and S.ui.status then pcall(function() S.ui.status.Parent:Destroy() end) end
+  if S.ui and S.ui.root then pcall(function() S.ui.root:Destroy() end) end
 end
 
 env.IllegalGKStop = unload
