@@ -11,7 +11,7 @@ local player = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 if type(env.IllegalPanelStop) == "function" then pcall(env.IllegalPanelStop) end
 if type(env.IllegalDodgeStop) == "function" then pcall(env.IllegalDodgeStop) end
-local VERSION = "36"
+local VERSION = "37"
 
 local TUNE = {
   TickRate = 20,
@@ -41,7 +41,9 @@ local TUNE = {
   TeammateYieldMargin = 4,
   MarkCoverDistance = 8,
   MarkGoalRadius = 22,
-  GK = { lineOffset = 3, maxOffset = 10, nearPost = 0.30, rushRange = 24 },
+  GK = { lineOffset = 3, maxOffset = 10, nearPost = 0.30, rushRange = 24, outFrac = 0.22, saveEta = 0.85, saveRange = 30, goalHalf = 9 },
+  Spin = { speed = 12.0 },
+  DiveChain = { max = 4, reset = 1.4 },
   KeeperReach = 3.2,
   KeeperDiveReach = 5.5,
   FieldReach = 2.6,
@@ -63,13 +65,13 @@ local TUNE = {
 local cfg = {
   debug = false, dryRun = false, flick = true, pass = true, tackle = true, jump = true, sprint = true,
   gkRush = true, evade = true, runs = true, follow = true, ego = false, speed = true, items = true, aggression = 1,
-  dive = true, carryJump = true,
+  dive = true, carryJump = true, spin = true,
 }
 
 local C = {
   CONFIG_FILE = "illegal-bot-v35-config.json",
   POWER_FILE = "illegal-bot-v35-power.json",
-  CFG_KEYS = { "debug", "dryRun", "flick", "pass", "tackle", "jump", "sprint", "gkRush", "evade", "runs", "follow", "ego", "speed", "items", "aggression", "dive", "carryJump" },
+  CFG_KEYS = { "debug", "dryRun", "flick", "pass", "tackle", "jump", "sprint", "gkRush", "evade", "runs", "follow", "ego", "speed", "items", "aggression", "dive", "carryJump", "spin" },
   AGGRESSION = { "NORMAL", "AGGRESSIVE", "CAUTIOUS" },
   STATE_HOLD = { CARRY = 0.25, DEFEND = 0.25, OPEN = 0.30, MARK = 0.35, CHASE = 0.15 },
   MODULES = {
@@ -144,7 +146,8 @@ local S = {
   connections = {}, heartbeat = nil, keyConnection = nil, moveConnection = nil, simConnection = nil,
   carrying = false, speedHumanoid = nil, speedBefore = nil, speedSet = nil,
   diveStart = -99, diveStage = 0, diveCooldownUntil = 0, diveHits = 0, diveFails = 0, diveNote = "", diveTimingsDone = false,
-  diveAnimIds = nil, diveRetry = nil, rolePinnedFor = nil, rolePinnedAt = 0, carryJumpAt = -10, lastEvadeJump = -10, evadeDir = nil,
+  diveAnimIds = nil, diveRetry = nil, rolePinnedFor = nil, rolePinnedAt = 0, carryJumpAt = -10, lastEvadeJump = -10, evadeDir = nil, evadeKind = nil,
+  diveChain = 0, diveChainAt = -99, spinAngle = 0, spinLast = 0, spinJoint = nil, spinOrig = nil, spinFacing = nil,
 }
 
 local DBG = { mode = "", clearance = nil, required = nil, heldFor = 0, flickSafe = nil, ownKeeperSafe = nil, plan = nil, note = "" }
@@ -495,17 +498,18 @@ AI.diveInputMake = function()
   return nil
 end
 
-AI.fireChaseDive = function(ctx)
+AI.triggerDive = function(character, dir, now)
   local role = M.get("gkRole")
   if type(role) ~= "table" or type(role.HandleInputBegan) ~= "function" then S.diveNote = "no gkRole"; return false end
   AI.patchDiveTimings()
-  if S.rolePinnedFor ~= ctx.character or not S.rolePinnedAt or ctx.now - S.rolePinnedAt > 2 then
-    AI.pinKeeper(ctx.character)
-    S.rolePinnedFor = ctx.character
-    S.rolePinnedAt = ctx.now
+  if S.rolePinnedFor ~= character or not S.rolePinnedAt or now - S.rolePinnedAt > 2 then
+    AI.pinKeeper(character)
+    S.rolePinnedFor = character
+    S.rolePinnedAt = now
   end
   local input = AI.diveInputMake()
   if not input then S.diveNote = "no Dive input"; return false end
+  if dir and dir.Magnitude > 0.05 then W.setMove(character, dir.Unit) end
   local ok = pcall(role.HandleInputBegan, input, false)
   K.diveInput = input
   task.delay(TUNE.Dive.inputReleaseAt, function()
@@ -515,12 +519,35 @@ AI.fireChaseDive = function(ctx)
       if type(input) == "table" then pcall(function() input.UserInputState = Enum.UserInputState.End end) end
     end
   end)
-  S.diveStart = ctx.now
+  S.diveStart = now
   S.diveStage = 0
   S.diveRetry = nil
-  S.diveCooldownUntil = ctx.now + TUNE.Dive.cooldown
+  S.diveCooldownUntil = now + TUNE.Dive.cooldown
   S.diveNote = ok and "dive -> gkRole" or "dive call failed"
   return ok
+end
+
+AI.diveChainOk = function(now)
+  if not cfg.dive then return false end
+  if now < (S.diveCooldownUntil or 0) then return false end
+  if (now - (S.diveStart or -99)) < TUNE.Dive.rearmAt then return false end
+  if (now - (S.diveChainAt or -99)) > TUNE.DiveChain.reset then S.diveChain = 0 end
+  if (S.diveChain or 0) >= TUNE.DiveChain.max then return false end
+  return true
+end
+
+AI.tryChainDive = function(character, now, dir)
+  if not AI.diveChainOk(now) then return false end
+  if AI.triggerDive(character, dir, now) then
+    S.diveChain = ((now - (S.diveChainAt or -99)) > TUNE.DiveChain.reset) and 1 or ((S.diveChain or 0) + 1)
+    S.diveChainAt = now
+    return true
+  end
+  return false
+end
+
+AI.fireChaseDive = function(ctx)
+  return AI.triggerDive(ctx.character, nil, ctx.now)
 end
 
 AI.stopDiveAnims = function(character)
@@ -646,19 +673,26 @@ end
 
 AI.evadeRespond = function(character, root, now)
   local hum = character and character:FindFirstChildOfClass("Humanoid")
-  local jumped = false
-  if cfg.jump and hum and hum.FloorMaterial ~= Enum.Material.Air and now - (S.lastEvadeJump or -10) >= 0.5 then
-    S.lastEvadeJump = now
-    S.carryJumpAt = now
-    AI.contestJump(hum, true, TUNE.CarryJump.hold)
-    jumped = true
-  end
+  local kind = S.evadeKind or "slide"
   if S.evadeDir and S.evadeDir.Magnitude > 0.1 then
     W.setMove(character, S.evadeDir.Unit)
   end
-  if not jumped then K.fireDodge() end
-  S.lastDodge = now
-  DBG.note = "Evade: " .. (jumped and "JUMP+SIDE" or "DODGE")
+  if kind == "slide" then
+    local jumped = false
+    if cfg.jump and hum and hum.FloorMaterial ~= Enum.Material.Air and now - (S.lastEvadeJump or -10) >= 0.5 then
+      S.lastEvadeJump = now
+      S.carryJumpAt = now
+      AI.contestJump(hum, true, TUNE.CarryJump.hold)
+      jumped = true
+    end
+    if not jumped then K.fireDodge() end
+    S.lastDodge = now
+    DBG.note = "Evade: " .. (jumped and "JUMP+SIDE" or "DODGE")
+  else
+    if not K.fireDodge() then AI.tryChainDive(character, now, S.evadeDir) end
+    S.lastDodge = now
+    DBG.note = "Evade: SLIDE-OUT"
+  end
 end
 
 -- ============================================================
@@ -1012,6 +1046,62 @@ W.slideTravelAt = function(age)
   return s.dashDistance + rest * math.clamp((age - s.dashSeconds) / restTime, 0, 1)
 end
 
+-- v37: slide-threat predictor (ported from the first prototype): only true when the
+-- opponent's slide is actually going to travel into us, not just when they are near.
+W.slideThreat = function(hrp, otherRoot, otherCharacter, now, lead, otherPlayer)
+  local s = W.slide
+  if not s.ready then return nil end
+  local half = s.boxHalf or 2.5
+  local contact = half + 1.2
+  local qualify = half + 5
+  local windowStart = s.delay or 0
+  local windowEnd = windowStart + (s.active or 0.2)
+  local offset = W.flat(hrp.Position - otherRoot.Position)
+  local distance = offset.Magnitude
+  if distance > 44 or distance < 0.05 then return nil end
+  local age = W.slideAge(otherCharacter, now)
+  local record = otherPlayer and S.attacks[otherPlayer] or nil
+  if record and record.kind == "slide" and record.started and now - (record.seen or 0) < 2.5 then
+    local packetAge = now - record.started
+    if not age or packetAge < age then age = packetAge end
+  end
+  if age == nil or age < -0.06 or age > windowEnd + 0.06 then return nil end
+  local direction = record and record.direction and W.flat(record.direction) or nil
+  if not direction or direction.Magnitude < 0.01 then
+    local v = W.flat(otherRoot.AssemblyLinearVelocity)
+    if v.Magnitude > 4 then direction = v end
+  end
+  if not direction or direction.Magnitude < 0.01 then direction = W.flat(otherRoot.CFrame.LookVector) end
+  if direction.Magnitude < 0.01 then return nil end
+  direction = direction.Unit
+  local myVelocity = W.flat(hrp.AssemblyLinearVelocity)
+  local travelNow = W.slideTravelAt(math.max(age, 0))
+  local from = math.max(age, windowStart)
+  local contactAt, closestAt, closest = nil, nil, distance
+  local steps = 12
+  for index = 0, steps do
+    local moment = from + (windowEnd - from) * (index / steps)
+    if moment >= age then
+      local advance = math.max(0, W.slideTravelAt(moment) - travelNow)
+      local theirPoint = W.flat(otherRoot.Position + direction * advance)
+      local myPoint = W.flat(hrp.Position + myVelocity * (moment - age))
+      local gap = (myPoint - theirPoint).Magnitude
+      if gap < closest then closest, closestAt = gap, moment end
+      if contactAt == nil and gap <= contact then contactAt = moment end
+    end
+  end
+  local alreadyOnTop = distance <= contact + 2
+  if distance <= contact then
+    contactAt = math.max(age, windowStart)
+    if closestAt == nil then closestAt = contactAt end
+  end
+  local target = contactAt
+  if target == nil and closestAt ~= nil and closest <= qualify then target = closestAt end
+  if target == nil then return nil end
+  if age > target + 0.06 and not alreadyOnTop then return nil end
+  return { target = target, direction = direction }
+end
+
 W.goalVolumeContains = function(ball)
   for _, side in ipairs({ "Team1", "Team2" }) do
     local goal = W.goalPart(side)
@@ -1092,34 +1182,33 @@ W.keeperTarget = function(character, root, ball, owner, ballVel, ownPos, snap, g
   for _, item in ipairs(snap.opponents) do
     nearestOpponentToBall = math.min(nearestOpponentToBall, W.flat(item.pos - ballPos).Magnitude)
   end
-  local canRush = cfg.gkRush and ballDist <= TUNE.GK.rushRange and (owner == player.UserId or nearestOpponentToBall >= myDist - 1.5)
+  local canRush = cfg.gkRush and ballDist <= TUNE.GK.rushRange and (owner == player.UserId or nearestOpponentToBall >= myDist - 1.0)
   if canRush then
     return Vector3.new(ballPos.X, root.Position.Y, ballPos.Z), "KEEPER: RUSH"
   end
+  local goalWidth = TUNE.GK.goalHalf * 2
   local bv = ballVel and W.flat(ballVel) or Vector3.zero
   local approach = bv:Dot(axis)
-  local goalWidth = 18
   if approach < -4 and owner == nil then
-    local denom = bv:Dot(axis)
-    if denom < -0.01 then
-      local timeToLine = (ownPos - ballPos):Dot(axis) / denom
-      if timeToLine > 0 and timeToLine < 1.8 then
-        local crossing = ballPos + Vector3.new(bv.X * timeToLine, 0, bv.Z * timeToLine)
-        local lateralOffset = (crossing - ownPos):Dot(lateral)
-        lateralOffset = math.clamp(lateralOffset, -goalWidth * 0.85, goalWidth * 0.85)
-        local spot = ownPos + axis * TUNE.GK.lineOffset + lateral * lateralOffset
-        return Vector3.new(spot.X, root.Position.Y, spot.Z), "KEEPER: TRACK"
-      end
+    local timeToLine = (ownPos - ballPos):Dot(axis) / approach
+    if timeToLine > 0 and timeToLine < 1.8 then
+      local crossing = ballPos + Vector3.new(bv.X * timeToLine, 0, bv.Z * timeToLine)
+      local lateralOffset = (crossing - ownPos):Dot(lateral)
+      lateralOffset = math.clamp(lateralOffset, -goalWidth * 0.85, goalWidth * 0.85)
+      local spot = ownPos + axis * 1.5 + lateral * lateralOffset
+      return Vector3.new(spot.X, root.Position.Y, spot.Z), "KEEPER: TRACK"
     end
   end
-  local ballLateral = (ballPos - ownPos):Dot(lateral)
-  if math.abs(ballLateral) > goalWidth * 0.85 then
-    local postOffset = math.clamp(ballLateral, -goalWidth, goalWidth) * TUNE.GK.nearPost
-    local spot = ownPos + axis * TUNE.GK.lineOffset + lateral * postOffset
-    return Vector3.new(spot.X, root.Position.Y, spot.Z), "KEEPER: NEAR POST"
-  end
   if ballDist > 0.5 then
-    local guard = ownPos + toBall.Unit * math.clamp(ballDist * 0.14, 3, TUNE.GK.maxOffset)
+    local ballLateral = toBall:Dot(lateral)
+    local ballDir = toBall:Dot(axis) >= 0 and toBall.Unit or axis
+    if math.abs(ballLateral) > TUNE.GK.goalHalf then
+      local post = math.clamp(ballLateral, -TUNE.GK.goalHalf, TUNE.GK.goalHalf)
+      local linePoint = ownPos + axis * TUNE.GK.lineOffset + lateral * (post * 0.8)
+      return Vector3.new(linePoint.X, root.Position.Y, linePoint.Z), "KEEPER: NEAR POST"
+    end
+    local outDist = math.clamp(ballDist * TUNE.GK.outFrac, 2.5, TUNE.GK.maxOffset)
+    local guard = ownPos + ballDir * outDist
     return Vector3.new(guard.X, root.Position.Y, guard.Z), "KEEPER"
   end
   return nil, "KEEPER"
@@ -1956,36 +2045,54 @@ AI.antiStuck = function(ctx)
 end
 
 AI.keeperDive = function(ctx)
-  if ctx.owner then return false end
   local now = ctx.now
   if now < S.nextSave then return false end
   local own = ctx.ownGoal
   if not own then return false end
   local axis = W.flat(ctx.goal - own)
-  local velocity = ctx.ballVel and W.flat(ctx.ballVel) or nil
-  if axis.Magnitude < 1 or not velocity or velocity.Magnitude < 8 then return false end
+  if axis.Magnitude < 1 then return false end
   axis = axis.Unit
-  local approach = velocity:Dot(axis)
-  if approach >= -4 then return false end
-  local eta = W.flat(own - ctx.ball):Dot(axis) / approach
-  local gap = W.flat(ctx.ball - ctx.root.Position).Magnitude
-  if not (eta > 0 and eta < 0.55 and gap < 24) then return false end
-  local crossing = ctx.ball + velocity * eta
   local lateral = Vector3.new(-axis.Z, 0, axis.X)
-  if math.abs(W.flat(crossing - own):Dot(lateral)) > 20 then return false end
+  local ballPos = ctx.ball
+  local ballVel = ctx.ballVel
+  local velocity = ballVel and W.flat(ballVel) or Vector3.zero
+  local approach = velocity:Dot(axis)
+  if approach >= -6 or velocity.Magnitude < 12 then return false end
+  local eta = W.flat(own - ballPos):Dot(axis) / approach
+  if not (eta > 0 and eta <= TUNE.GK.saveEta) then return false end
+  local gap = W.flat(ballPos - ctx.root.Position).Magnitude
+  if gap > TUNE.GK.saveRange then return false end
+  local crossing = ballPos + velocity * eta
+  local crossLat = W.flat(crossing - own):Dot(lateral)
+  if math.abs(crossLat) > TUNE.GK.goalHalf + 5 then return false end
+  local crossY = ballPos.Y + (ballVel and ballVel.Y or 0) * eta - 0.5 * TUNE.Gravity * eta * eta
+  if crossY - ctx.root.Position.Y > 9 then return false end
   local side = W.flat(crossing - ctx.root.Position)
-  if side.Magnitude > 0.5 then W.setMove(ctx.character, side.Unit) end
+  local distToCross = side.Magnitude
+  local dir = distToCross > 0.1 and side.Unit or axis
+  if distToCross < 1.5 and eta > 0.35 then
+    W.setMove(ctx.character, dir)
+    return false
+  end
   if cfg.dryRun then
-    S.nextSave = now + 1.5
-    S.diveUntil = now + 0.3
-    DBG.note = "GK dive (dry)"
+    S.nextSave = now + TUNE.Dive.cooldown
+    S.diveUntil = now + 0.45
+    DBG.note = "GK save dive (dry) eta " .. string.format("%.2f", eta)
+    return true
+  end
+  W.setMove(ctx.character, dir)
+  S.nextSave = now + TUNE.Dive.cooldown
+  if AI.tryChainDive(ctx.character, now, dir) then
+    S.diveUntil = now + 0.45
+    DBG.note = "GK save dive eta " .. string.format("%.2f", eta)
     return true
   end
   K.release("tackle")
   local key = K.resolve(C.ACTIONS.slide, Enum.KeyCode.E)
   if K.tap("dive", key, 0.08) then
-    S.nextSave = now + 1.5
-    S.diveUntil = now + 0.3
+    S.nextSave = now + TUNE.Dive.cooldown
+    S.diveUntil = now + 0.45
+    DBG.note = "GK save (key) eta " .. string.format("%.2f", eta)
     return true
   end
   return false
@@ -2006,7 +2113,17 @@ AI.keeper = function(ctx)
   local target, mode = W.keeperTarget(character, root, ctx.ball, ctx.owner, ctx.ballVel, ctx.ownGoal, ctx.snap, ctx.goal)
   if target then
     local delta = W.flat(target - root.Position)
-    if delta.Magnitude > 1.2 then W.setMove(character, delta.Unit) else W.stopMove() end
+    if delta.Magnitude > 1.2 then
+      W.setMove(character, delta.Unit)
+      if mode == "KEEPER: RUSH" and delta.Magnitude >= 6 and AI.diveChainOk(now) then
+        if AI.tryChainDive(character, now, delta.Unit) then
+          UI.status("Auto: GK DIVE")
+          return
+        end
+      end
+    else
+      W.stopMove()
+    end
   else
     W.stopMove()
   end
@@ -2052,7 +2169,7 @@ AI.defend = function(ctx)
 
   if cfg.tackle and holderRoot then
     local toward = W.flat(ctx.ball - ctx.root.Position)
-    local facing = W.flat(ctx.root.CFrame.LookVector)
+    local facing = AI.myFacing(ctx.root)
     local relative = W.flat(holderRoot.AssemblyLinearVelocity - ctx.root.AssemblyLinearVelocity)
     local predicted = toward + relative * 0.25
     local holderHum = holder.Character and holder.Character:FindFirstChildOfClass("Humanoid")
@@ -2146,7 +2263,7 @@ AI.chase = function(ctx)
     if nearestOpponent and nearestDistance < 12 then
       local rivalRoot = nearestOpponent.root
       local rivalOffset = W.flat(rivalRoot.Position - root.Position)
-      local face = W.flat(root.CFrame.LookVector)
+      local face = AI.myFacing(root)
       local relative = W.flat(rivalRoot.AssemblyLinearVelocity - root.AssemblyLinearVelocity)
       local predicted = rivalOffset + relative * 0.25
       if rivalOffset.Magnitude < 8 and predicted.Magnitude < 7 and predicted.Magnitude > 0.1 and myBallDist <= nearestDistance + 5
@@ -2166,8 +2283,7 @@ AI.chase = function(ctx)
     target = ball + Vector3.new(bv.X * lead, 0, bv.Z * lead)
     if mode == "CHASE" then mode = "CHASE: LEAD" end
   end
-  if cfg.dive and (mode == "CHASE" or mode == "CHASE: LEAD")
-    and now >= (S.diveCooldownUntil or 0) and (now - (S.diveStart or -99)) > TUNE.Dive.rearmAt then
+  if (mode == "CHASE" or mode == "CHASE: LEAD") and AI.diveChainOk(now) then
     local ballDelta = W.flat(ball - root.Position)
     local ballDist = ballDelta.Magnitude
     local relY = ball.Y - root.Position.Y
@@ -2175,7 +2291,7 @@ AI.chase = function(ctx)
       local moveDir = W.flat(target - root.Position)
       if moveDir.Magnitude > 0.1 and moveDir.Unit:Dot(ballDelta.Unit) > 0.5 then
         W.setMove(ctx.character, moveDir.Unit)
-        if AI.fireChaseDive(ctx) then mode = "CHASE: DIVE" end
+        if AI.tryChainDive(ctx.character, now, moveDir.Unit) then mode = "CHASE: DIVE" end
       end
     end
   end
@@ -2210,6 +2326,10 @@ AI.offball = function(ctx)
   local target = leftScore >= rightScore and left or right
   local delta = W.flat(target - ctx.root.Position)
   if delta.Magnitude > 2.5 then W.setMove(ctx.character, delta.Unit) else W.stopMove() end
+  local openNow = ctx.now or os.clock()
+  if delta.Magnitude >= 8 and delta.Magnitude <= TUNE.Dive.maxDist and AI.diveChainOk(openNow) then
+    if AI.tryChainDive(ctx.character, openNow, delta.Unit) then DBG.note = "run dive" end
+  end
   AI.teamRequest(ctx)
   UI.status("Auto: OPEN")
   DBG.mode = "OPEN"
@@ -2486,6 +2606,7 @@ AI.evadeTick = function()
   local root = character and character:FindFirstChild("HumanoidRootPart")
   if not root then return end
   S.evadeDir = nil
+  S.evadeKind = nil
   local dodge = M.cache.dodge
   if not dodge then return end
   if type(dodge.IsDribbling) == "function" then
@@ -2502,43 +2623,36 @@ AI.evadeTick = function()
       if other ~= player and other.Character and W.isOpponent(other) then
         local r = other.Character:FindFirstChild("HumanoidRootPart")
         if r and (r.Position - root.Position).Magnitude <= 44 then
-          local age = W.slideAge(other.Character, sNow)
-          if age and age >= -0.08 and age <= W.slide.total + 0.08 then
-            local direction = W.flat(r.AssemblyLinearVelocity)
-            if direction.Magnitude < 6 then direction = W.flat(r.CFrame.LookVector) end
-            if direction.Magnitude > 0.01 then
-              direction = direction.Unit
-              local offset = W.flat(root.Position - r.Position)
-              local along = offset:Dot(direction)
-              local lateral = (offset - direction * along).Magnitude
-              local travel = W.slideTravelAt(math.clamp(age + 0.25, 0, W.slide.total))
-              if along >= -1.5 and along <= travel + W.slide.boxHalf + 2.5 and lateral <= W.slide.boxHalf + 2.5 then
-                threat = true
-                local sideVec = Vector3.new(-direction.Z, 0, direction.X)
-                local sideSign = sideVec:Dot(W.flat(root.Position - r.Position)) >= 0 and 1 or -1
-                S.evadeDir = (sideVec * sideSign).Unit
-                break
-              end
-            end
+          local hit = W.slideThreat(root, r, other.Character, sNow, 0.10, other)
+          if hit then
+            threat = true
+            S.evadeKind = "slide"
+            local direction = hit.direction
+            local sideVec = Vector3.new(-direction.Z, 0, direction.X)
+            local sideSign = sideVec:Dot(W.flat(root.Position - r.Position)) >= 0 and 1 or -1
+            S.evadeDir = (sideVec * sideSign).Unit
+            break
           end
         end
       end
     end
   end
-  if not threat then
+  if not threat and S.state ~= "KEEPER" then
     for other, attack in pairs(S.attacks) do
       if attack.kind == "kick" and now - attack.seen < 1.2 and other.Character then
         local enemy = other.Character:FindFirstChild("HumanoidRootPart")
         if enemy then
           local offset = W.flat(root.Position - enemy.Position)
           local distance = offset.Magnitude
+          local charging = attack.chargeStarted ~= nil and attack.releasedAt == nil
           local charge = attack.chargeDuration or (attack.chargeStarted and (sNow - attack.chargeStarted)) or nil
-          local fresh = not attack.releasedAt or (sNow - attack.releasedAt) <= 0.35
-          local charged = (charge and charge >= 0.225) or (charge == nil and attack.releasedAt ~= nil)
+          local fresh = attack.releasedAt ~= nil and (sNow - attack.releasedAt) <= 0.22
+          local aboutToKick = (charging and charge ~= nil and charge >= 0.30) or (fresh and (attack.chargeDuration or 0) >= 0.30)
           local dir = attack.direction or W.flat(enemy.CFrame.LookVector)
-          local facing = distance > 0.01 and dir.Magnitude > 0.01 and dir.Unit:Dot(offset.Unit) or 1
-          if fresh and charged and distance <= 8 and facing >= 0.55 then
+          local facing = distance > 0.01 and dir.Magnitude > 0.01 and dir.Unit:Dot(offset.Unit) or 0
+          if aboutToKick and distance <= 6.5 and facing >= 0.6 then
             threat = true
+            S.evadeKind = "kick"
             local shotDir = dir.Magnitude > 0.01 and dir.Unit or offset.Unit
             local sideVec = Vector3.new(-shotDir.Z, 0, shotDir.X)
             local sideSign = sideVec:Dot(offset) >= 0 and 1 or -1
@@ -2550,7 +2664,7 @@ AI.evadeTick = function()
     end
   end
   if threat then
-    if cfg.dryRun then K.lastDodge = now; DBG.note = "Evade (dry)"; return end
+    if cfg.dryRun then K.lastDodge = now; DBG.note = "Evade (dry) " .. tostring(S.evadeKind); return end
     AI.evadeRespond(character, root, now)
   end
 end
@@ -2666,10 +2780,64 @@ AI.tick = function()
     AI.chase(ctx)
   end
   pcall(AI.itemsTick, ctx)
-  AI.autoJump(ctx, carrying)
+  if S.state ~= "KEEPER" then AI.autoJump(ctx, carrying) end
   if carrying then AI.ballJump(ctx) end
   AI.antiStuck(ctx)
   DBG.render()
+end
+
+AI.myFacing = function(root)
+  if S.spinJoint then
+    if K.ownedMove and K.ownedMove.Magnitude > 0.1 then return W.flat(K.ownedMove).Unit end
+    if S.spinFacing and S.spinFacing.Magnitude > 0.1 then return S.spinFacing end
+  end
+  return W.flat(root.CFrame.LookVector)
+end
+
+AI.spinRestore = function()
+  if S.spinJoint then pcall(function() S.spinJoint.C1 = S.spinOrig end) end
+  S.spinJoint, S.spinOrig = nil, nil
+end
+
+AI.spinUpdate = function()
+  if not S.alive then return end
+  local character = player.Character
+  local root = character and character:FindFirstChild("HumanoidRootPart")
+  if not root then
+    AI.spinRestore()
+    return
+  end
+  local now = os.clock()
+  local active = S.playing and cfg.spin and not SHOT.chargingShot
+    and not (S.diveStart and S.diveStart > 0 and now - S.diveStart < 1.0)
+    and S.state ~= "KEEPER" and S.state ~= "DEADBALL"
+  if not active then
+    AI.spinRestore()
+    S.spinFacing = W.flat(root.CFrame.LookVector)
+    S.spinLast = now
+    return
+  end
+  local dt = math.clamp(now - (S.spinLast or now), 0, 0.1)
+  S.spinLast = now
+  S.spinAngle = ((S.spinAngle or 0) + dt * TUNE.Spin.speed) % (math.pi * 2)
+  if not S.spinFacing or S.spinFacing.Magnitude < 0.1 then S.spinFacing = W.flat(root.CFrame.LookVector) end
+  local joint = S.spinJoint
+  if joint and joint.Parent ~= character then AI.spinRestore(); joint = nil end
+  if not joint then
+    for _, d in ipairs(character:GetDescendants()) do
+      if d:IsA("Motor6D") and (d.Name == "Root" or d.Part0 == root) then joint = d; break end
+    end
+    if joint then
+      S.spinJoint = joint
+      S.spinOrig = joint.C1
+    end
+  end
+  if joint and S.spinOrig then
+    local ok = pcall(function() joint.C1 = S.spinOrig * CFrame.Angles(0, S.spinAngle, 0) end)
+    if ok then return end
+    S.spinJoint, S.spinOrig = nil, nil
+  end
+  pcall(function() root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, S.spinAngle, 0) end)
 end
 
 AI.speedTick = function()
@@ -2739,7 +2907,8 @@ AI.stop = function()
   for _, c in ipairs(S.connections) do
     pcall(function() if c and c.Disconnect then c:Disconnect() end end)
   end
-  for _, c in ipairs({ S.heartbeat, S.keyConnection, S.moveConnection, S.simConnection }) do
+  pcall(AI.spinRestore)
+  for _, c in ipairs({ S.heartbeat, S.keyConnection, S.moveConnection, S.simConnection, S.spinConnection }) do
     if c then pcall(function() c:Disconnect() end) end
   end
   M.setStamina(false)
@@ -2900,6 +3069,7 @@ UI.build = function()
     { key = "items", on = "ITEMS: ON", off = "ITEMS: OFF" },
     { key = "ego", on = "EGO: ON", off = "EGO: OFF" },
     { key = "speed", on = "SPEED: ON", off = "SPEED: OFF" },
+    { key = "spin", on = "SPINBOT: ON", off = "SPINBOT: OFF" },
     { key = "aggression", cycle = true },
     { key = "goal", special = true },
   }
@@ -3013,7 +3183,8 @@ DBG.render = function()
     table.insert(lines, "plan: " .. DBG.plan.mode .. " p=" .. string.format("%.2f", DBG.plan.probability) .. " flight=" .. string.format("%.2f", DBG.plan.flight))
   end
   table.insert(lines, "power: " .. string.format("%.0f+%.0f*h", SHOT.power.s0, SHOT.power.s1) .. (SHOT.power.calibrated and " (cal)" or " (def)"))
-  table.insert(lines, "dive: " .. (S.diveNote ~= "" and S.diveNote or "-") .. " hits=" .. tostring(S.diveHits or 0) .. " fails=" .. tostring(S.diveFails or 0))
+  table.insert(lines, "dive: " .. (S.diveNote ~= "" and S.diveNote or "-") .. " hits=" .. tostring(S.diveHits or 0) .. " fails=" .. tostring(S.diveFails or 0) .. " chain=" .. tostring(S.diveChain or 0))
+  table.insert(lines, "spin: " .. (cfg.spin and (S.spinJoint and "ON joint" or "ON root") or "OFF") .. "  evade: " .. tostring(S.evadeKind or "-"))
   if DBG.note ~= "" then table.insert(lines, DBG.note) end
   local text = table.concat(lines, "\n")
   if UI.lastDebug ~= text then
@@ -3052,10 +3223,17 @@ S.heartbeat = RunService.Heartbeat:Connect(function()
   end
 end)
 
-S.moveConnection = RunService.RenderStepped:Connect(W.reapplyMove)
+S.moveConnection = RunService.RenderStepped:Connect(function()
+  W.reapplyMove()
+  pcall(AI.spinUpdate)
+end)
 if RunService.PreSimulation then
-  S.simConnection = RunService.PreSimulation:Connect(W.reapplyMove)
+  S.simConnection = RunService.PreSimulation:Connect(function()
+    W.reapplyMove()
+    pcall(AI.spinUpdate)
+  end)
 end
+S.spinConnection = RunService.Heartbeat:Connect(function() pcall(AI.spinUpdate) end)
 
 S.keyConnection = UIS.InputBegan:Connect(function(input, processed)
   if UIS:GetFocusedTextBox() then return end
