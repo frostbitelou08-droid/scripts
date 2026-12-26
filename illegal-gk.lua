@@ -1,5 +1,13 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v12
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v13
+--  v13: user bindings: Kick = key "0", GK punch = Left mouse button.
+--   - PUNCH also send a REAL left-mouse click through VirtualInputManager (the
+--     game's own keeper-punch input path), press + release 0.14s later
+--   - SCAN dumps the Controls module: every action name, what it is bound to,
+--     and whether CreateInput / IsAvailable work for it
+--   - ClearBall is called with the context in arg 4 (its real signature)
+--   - synthetic clear context now also carries GetAttackGoalPosition +
+--     GetFieldDirections, and a RequestInput that returns a mock input
 --  v12: PUNCH context fix. The v11 scan proved ClearBall/GetClearCommand take a
 --  context object (arg 2) with RequestInput + GetDefendGoalPosition; passing a
 --  Vector3/nil made every clear call error out. v12:
@@ -61,7 +69,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "12"
+local VERSION = "13"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -98,6 +106,7 @@ local S = {
   fastStage = 0, fastRestores = 0, fastStops = 0, standLog = {},
   stamNote = "-", stamNext = 0, lastKickAt = 0, releaseAt = nil, unfreezeN = 0, kickLog = {}, frozenNote = "-", diveCtlForced = false, nextCtlState = 0,
   clearCtx = nil, clearCtxPath = "-", clearCtxHits = {}, clearCtxDone = false,
+  clickN = 0, clickNote = "-", clickLog = {},
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -942,6 +951,82 @@ local function fnInternals(fn, label)
   return out
 end
 
+-- ===== v13: real mouse click (user's GK punch key = Left mouse button) =====
+local function fireMouseClick(label)
+  local vim = nil
+  pcall(function() vim = game:GetService("VirtualInputManager") end)
+  if not vim then S.clickNote = "no VirtualInputManager" return false end
+  local vp = nil
+  pcall(function() vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize end)
+  local x, y = 400, 300
+  if vp then x, y = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5) end
+  pcall(function() vim:SendMouseMoveEvent(x, y, false) end)
+  local okDown, errDown = pcall(function() vim:SendMouseButtonEvent(x, y, 1, true, false) end)
+  if not okDown then
+    okDown, errDown = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1, true, false) end)
+  end
+  if not okDown then
+    S.clickNote = "down ERR " .. tostring(errDown):sub(1, 80)
+    pushRing(S.clickLog, label .. " LMB down ERR " .. tostring(errDown):sub(1, 120))
+    return false
+  end
+  S.clickN += 1
+  S.clickNote = "clicked " .. tostring(x) .. "," .. tostring(y) .. " n=" .. tostring(S.clickN)
+  pushRing(S.clickLog, label .. " LMB down at " .. tostring(x) .. "," .. tostring(y))
+  task.delay(0.14, function()
+    local uOk, uErr = pcall(function() vim:SendMouseButtonEvent(x, y, 1, false, false) end)
+    if not uOk then
+      uOk, uErr = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1, false, false) end)
+    end
+    pushRing(S.clickLog, label .. " LMB up ok=" .. tostring(uOk) .. (uOk and "" or (" err " .. tostring(uErr):sub(1, 80))))
+  end)
+  return true
+end
+
+-- ===== v13: dump the Controls module (action names + bindings) =====
+local function scanControls()
+  local out = {}
+  local ctl = requirePath("Modules.Gameplay.Controls")
+  if type(ctl) ~= "table" then out[1] = "Controls module: NOT FOUND (Modules.Gameplay.Controls)" return out end
+  local keys = {}
+  for k, v in pairs(ctl) do keys[#keys + 1] = tostring(k) .. ":" .. typeof(v) end
+  table.sort(keys)
+  out[#out + 1] = "keys(" .. #keys .. "): " .. table.concat(keys, ", "):sub(1, 1400)
+  local acts = { "Shoot", "Kick", "KickCharge", "ShootCharge", "Clear", "Punch", "KeeperClear", "GoalkeeperClear", "KeeperPunch", "GoalkeeperPunch", "Lob", "LobKick", "LobShot", "Flick", "FlickShot", "DribblePast", "Curve", "CurveShot", "Swerve", "Slide", "Tackle", "SlideTackle", "Jump", "Sprint", "Pass", "PassBall", "Through", "ThroughBall", "Dodge", "Dribble" }
+  for _, act in ipairs(acts) do
+    local avail = "-"
+    if type(ctl.IsAvailable) == "function" then
+      local okA, r = pcall(ctl.IsAvailable, act)
+      avail = okA and tostring(r) or ("ERR " .. tostring(r):sub(1, 50))
+    end
+    local kc = "-"
+    for _, fn in ipairs({ "GetKeyCodeForAction", "GetBoundKey", "GetKey", "GetKeybind", "GetKeyForAction" }) do
+      if type(ctl[fn]) == "function" then
+        local okK, r = pcall(ctl[fn], act)
+        if okK and r ~= nil then kc = fn .. "=" .. tostring(r) break end
+      end
+    end
+    local okI, inp = false, nil
+    if type(ctl.CreateInput) == "function" then okI, inp = pcall(ctl.CreateInput, act) end
+    local ik = ""
+    if okI and inp ~= nil then
+      pcall(function() ik = " key=" .. tostring(inp.KeyCode) .. " type=" .. tostring(inp.UserInputType) end)
+    elseif not okI then
+      ik = " ERR " .. tostring(inp):sub(1, 60)
+    end
+    out[#out + 1] = "  " .. act .. " avail=" .. tostring(avail) .. " bound=" .. tostring(kc) .. " create=" .. tostring(okI) .. ik
+  end
+  for k, v in pairs(ctl) do
+    if type(v) == "table" then
+      local n = 0
+      local some = {}
+      for kk, vv in pairs(v) do n += 1 if n <= 14 then some[#some + 1] = tostring(kk) .. "=" .. tostring(vv) end end
+      if n > 0 then out[#out + 1] = "  sub " .. tostring(k) .. "(" .. n .. "): " .. table.concat(some, ", "):sub(1, 240) end
+    end
+  end
+  return out
+end
+
 local function tryKeeperClear(reason, forceAll)
   local now = os.clock()
   if now < S.lastPunch + 0.30 then return false end
@@ -960,6 +1045,11 @@ local function tryKeeperClear(reason, forceAll)
     pushRing(S.punchLog, reason .. " | " .. s)
   end
   local function stopNow() return fired and not forceAll end
+  -- v13: the game's own punch is the Left mouse button - click it for real
+  if S.on then
+    local clicked = fireMouseClick(reason)
+    note("LMB click -> " .. (clicked and tostring(S.clickNote) or ("fail " .. tostring(S.clickNote))))
+  end
   local function callIt(label, fn, ...)
     if type(fn) ~= "function" then return nil end
     S.punchLabel = label
@@ -1010,6 +1100,16 @@ local function tryKeeperClear(reason, forceAll)
     end
     local syn = {}
     syn.GetDefendGoalPosition = function(self, ...) return home or Vector3.new(0, 0, 0) end
+    syn.GetAttackGoalPosition = function(self, ...)
+      local h = home or Vector3.new(0, 0, 0)
+      return Vector3.new(h.X, h.Y, -h.Z)
+    end
+    syn.GetFieldDirections = function(self, ...)
+      local h = home or Vector3.new(0, 0, 0)
+      local fwd = Vector3.new(h.X, 0, h.Z)
+      if fwd.Magnitude < 0.1 then fwd = Vector3.new(0, 1, 0) else fwd = fwd.Unit end
+      return fwd, Vector3.new(1, 0, 0), Vector3.new(0, 1, 0)
+    end
     syn.RequestInput = function(self, ...)
       pushRing(S.punchLog, reason .. " | synth.RequestInput(" .. descArgs(...) .. ")")
       return nil
@@ -1036,6 +1136,15 @@ local function tryKeeperClear(reason, forceAll)
       if not stopNow() then
         local r = callIt("ClearBall(char," .. nm .. ",cmd)", ga.ClearBall, char, ctx, cmdT)
         fireReturned("ClearBall#" .. nm .. "#cmd", r)
+      end
+      -- v13: the v12 scan showed ClearBall index its 4th arg as the context
+      if not stopNow() then
+        local r = callIt("ClearBall(char,aim,cmd," .. nm .. ")", ga.ClearBall, char, aim, cmdT, ctx)
+        fireReturned("ClearBall#" .. nm .. "#aim#cmd#ctx", r)
+      end
+      if not stopNow() then
+        local r = callIt("ClearBall(char,cmd,cmd," .. nm .. ")", ga.ClearBall, char, cmdT, cmdT, ctx)
+        fireReturned("ClearBall#" .. nm .. "#cmd#cmd#ctx", r)
       end
       if not stopNow() then
         local r = callIt("ClearBall(char," .. nm .. ",cmd,1)", ga.ClearBall, char, ctx, cmdT, 1)
@@ -1394,6 +1503,11 @@ local function scanText()
   add("PUNCH: fires=" .. tostring(S.punchFires) .. " tries=" .. tostring(S.punchTries) .. " last=" .. tostring(S.punchNote))
   add("PUNCH LOG(" .. #S.punchLog .. "):")
   for i = math.max(1, #S.punchLog - 45), #S.punchLog do add("  " .. tostring(S.punchLog[i]):sub(1, 420)) end
+  add("CLICK: n=" .. tostring(S.clickN) .. " note=" .. tostring(S.clickNote))
+  add("CLICK LOG(" .. #S.clickLog .. "):")
+  for i = math.max(1, #S.clickLog - 10), #S.clickLog do add("  " .. S.clickLog[i]) end
+  add("CONTROLS:")
+  for _, l in ipairs(scanControls()) do add("  " .. l) end
   add("PUNCH REPLIES(" .. #S.punchReplies .. "):")
   for i = math.max(1, #S.punchReplies - 12), #S.punchReplies do add("  " .. S.punchReplies[i]) end
   add("shootClient=" .. tostring(S.punchShootPath))
