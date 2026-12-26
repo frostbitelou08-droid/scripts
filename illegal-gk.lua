@@ -1,5 +1,13 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v7
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v8
+--  v8: keeper PUNCH fix. The punch (keeper clear) never worked because the
+--  game only send a normal Kick (Mode="Kick") which the server reject. v8 drive
+--  the game's own keeper clear (Modules.Actions.GoalkeeperActions: ClearBall /
+--  GetClearCommand) directly whenever you kick while GK ANYWHERE is ON, it also
+--  force the game's keeper checks (MatchSettings keeper predicates +
+--  GoalkeeperRole.IsGoalkeeper) to answer true, and it find the Tackle remote to
+--  send the clear command. New PUNCH button + P key to test, SCAN prints
+--  PRED WRAP and PUNCH LOG. v7 header kept below:
 --  v7: the scans proved the server accept the keeper dive INSIDE the box and
 --  reject it outside, so v7 measure WHAT the gate is. Every dive (sent and
 --  answered) is logged together with your position, the ball position/velocity
@@ -30,7 +38,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "7"
+local VERSION = "8"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -57,6 +65,9 @@ local S = {
   tackLog = {}, roleLog = {}, verdict = "-",
   roleMod = nil, roleTried = 0, roleHookNote = "-",
   diveVerdict = "-", diveAt = "",
+  predWrapped = 0, predOrig = {}, roleGkForced = false, predNote = "-",
+  tackleRemote = nil, punchArmed = false, punchSent = nil, pendingPunch = nil,
+  lastPunch = 0, punchNote = "-", punchLog = {}, punchFires = 0, punchTries = 0,
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -298,6 +309,13 @@ local function recordFire(selfObj, ...)
   pushRing(S.outLog, nm .. "(" .. (okA and args or "?") .. ")")
   local okD, d = pcall(descDeep, ...)
   local txt = okD and d or "?"
+  if S.punchArmed and not S.punchSent then S.punchSent = nm end
+  if nm == "Tackle" and not S.punchArmed and S.on then
+    if not S.pendingPunch and string.find(txt, 'Mode="Kick"', 1, true) and not string.find(txt, "Goalkeeper", 1, true) then
+      S.pendingPunch = os.clock() + 0.02
+      S.punchReason = "auto-on-kick"
+    end
+  end
   if nm == "Tackle" or txt:find("ActionCommand", 1, true) or string.lower(txt):find("keeper", 1, true) or string.lower(txt):find("dive", 1, true) then
     local isDive = string.find(txt, 'Mode="GoalkeeperDive"', 1, true) ~= nil
     if isDive and S.diveVerdict ~= "PENDING" then S.diveVerdict = "PENDING" S.diveAt = ctxNow() end
@@ -635,6 +653,207 @@ local function probeKeeperApi()
   return out
 end
 
+-- ===== v8: keeper PUNCH (keeper clear) =====
+local PRED_NAMES = {
+  "IsGoalkeeperCharacter", "IsGoalkeeperDamageEnabled", "IsGoalkeeperZoneMode",
+  "AreGoalkeeperPathsEnabled", "ShowsGoalkeepers",
+}
+
+local function rawMatchFn(name, arg)
+  local fn = S.predOrig and S.predOrig[name]
+  if type(fn) ~= "function" then
+    if not matchMod then matchMod = requireMatch() end
+    fn = matchMod and matchMod[name]
+  end
+  if type(fn) ~= "function" then return nil end
+  local ok, res = pcall(fn, arg)
+  if ok and type(res) == "boolean" then return res end
+  return nil
+end
+
+-- force the game's keeper checks to answer yes for us anywhere on the field
+local function installPredWrap()
+  if S.predWrapDone then return end
+  local char = player.Character
+  if not char then return end
+  if not matchMod then matchMod = requireMatch() end
+  if matchMod then
+    for _, n in ipairs(PRED_NAMES) do
+      local orig = matchMod[n]
+      if type(orig) == "function" and not S.predOrig[n] then
+        S.predOrig[n] = orig
+        local okW = pcall(function()
+          matchMod[n] = function(arg, ...)
+            if arg == nil or arg == char or arg == player then return true end
+            return orig(arg, ...)
+          end
+        end)
+        if okW then S.predWrapped += 1 end
+      end
+    end
+  end
+  local role = S.roleMod or requirePath(ROLE_PATH)
+  if role and type(role.IsGoalkeeper) == "function" and not S.roleGkForced then
+    local orig = role.IsGoalkeeper
+    local okW = pcall(function()
+      role.IsGoalkeeper = function(...) return true end
+    end)
+    if okW then S.roleGkForced = true S.roleOrigGk = orig end
+  end
+  if (S.predWrapped or 0) >= 5 and S.roleGkForced then S.predWrapDone = true end
+  S.predNote = "wrapped " .. tostring(S.predWrapped) .. " match preds roleGk=" .. tostring(S.roleGkForced)
+end
+
+local function findTackle()
+  if S.tackleRemote and S.tackleRemote.Parent then return S.tackleRemote end
+  local remotes = RS:FindFirstChild("Remotes")
+  if not remotes then return nil end
+  local ok, d = pcall(function() return remotes:FindFirstChild("Tackle", true) end)
+  if ok and d and d:IsA("RemoteEvent") then S.tackleRemote = d return d end
+  return nil
+end
+
+-- horizontal direction to punch/clear toward: camera look, else away from our goal
+local function punchDir()
+  local cam = workspace.CurrentCamera
+  if cam then
+    local ok, lv = pcall(function() return cam.CFrame.LookVector end)
+    if ok and lv then
+      local flat = Vector3.new(lv.X, 0, lv.Z)
+      if flat.Magnitude > 0.05 then return flat.Unit end
+    end
+  end
+  local char = player.Character
+  local root = char and char:FindFirstChild("HumanoidRootPart")
+  if root then
+    local gz = nil
+    pcall(function()
+      local tname = player.Team and player.Team.Name
+      local map = workspace:FindFirstChild("Map")
+      local data = map and map:FindFirstChild("Data")
+      local td = data and tname and data:FindFirstChild(tname)
+      local pos = td and td:FindFirstChild("Positions")
+      local g = pos and pos:FindFirstChild("Goalkeeper")
+      if g then gz = g.Position end
+    end)
+    if gz then
+      local away = Vector3.new(root.Position.X - gz.X, 0, root.Position.Z - gz.Z)
+      if away.Magnitude > 1 then return away.Unit end
+    end
+  end
+  return Vector3.new(0, 0, 1)
+end
+
+local function fireTackle(payload)
+  local r = findTackle()
+  if not r then S.punchNote = "no Tackle remote" return false end
+  local ok, err = pcall(function() r:FireServer(payload) end)
+  if ok then S.punchFires += 1 return true end
+  S.punchNote = "fire err " .. tostring(err)
+  return false
+end
+
+local function sendClearCmd(cmd)
+  if type(cmd) ~= "table" then return false end
+  if type(cmd.Command) == "table" then
+    if cmd.Protocol then return fireTackle(cmd) end
+    return fireTackle({ Protocol = "ActionCommand", Command = cmd.Command })
+  end
+  return fireTackle({ Protocol = "ActionCommand", Command = cmd })
+end
+
+local function tryKeeperClear(reason)
+  local now = os.clock()
+  if now < S.lastPunch + 0.30 then return false end
+  S.lastPunch = now
+  S.punchTries += 1
+  local char = player.Character
+  if not char then return false end
+  local ga = requirePath("Modules.Actions.GoalkeeperActions")
+  local role = S.roleMod or requirePath(ROLE_PATH)
+  local aim = punchDir()
+  local notes = {}
+  local fired = false
+  local function note(s) notes[#notes + 1] = s end
+  local function callIt(label, fn, ...)
+    if type(fn) ~= "function" then return nil end
+    S.punchArmed = true
+    S.punchSent = nil
+    local res = table.pack(pcall(fn, ...))
+    local sent = S.punchSent
+    S.punchArmed = false
+    if sent then fired = true end
+    local shown = "?"
+    if res[1] then
+      if type(res[2]) == "table" then
+        local okD, d = pcall(deepVal, res[2], 0, nil)
+        shown = okD and d or "table"
+      else
+        shown = tostring(res[2])
+      end
+    else
+      shown = "ERR " .. tostring(res[2])
+    end
+    note(label .. " ok=" .. tostring(res[1]) .. " sent=" .. tostring(sent or "-") .. " res=" .. shown:sub(1, 200))
+    if res[1] then return res[2] end
+    return nil
+  end
+  if ga then
+    -- the game's own keeper-clear entry points, tried in order until one sends a Tackle
+    if not fired then
+      local r = callIt("ClearBall(char,aim)", ga.ClearBall, char, aim)
+      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
+    end
+    if not fired then
+      local r = callIt("ClearBall(char,aim,1)", ga.ClearBall, char, aim, 1)
+      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
+    end
+    if not fired then
+      local r = callIt("ClearBall(char)", ga.ClearBall, char)
+      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
+    end
+    if not fired then
+      local r = callIt("ClearBall(char,aim,0.4)", ga.ClearBall, char, aim, 0.4)
+      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
+    end
+    if not fired then
+      local r = callIt("GetClearCommand(char,aim)", ga.GetClearCommand, char, aim)
+      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
+    end
+    if not fired then
+      local r = callIt("GetClearCommand(char)", ga.GetClearCommand, char)
+      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
+    end
+    if not fired then
+      local r = callIt("GetClearCommand(char,aim,0.4)", ga.GetClearCommand, char, aim, 0.4)
+      if not fired and type(r) == "table" then fired = sendClearCmd(r) end
+    end
+    if not fired then
+      callIt("GetClearTargetPosition(char)", ga.GetClearTargetPosition, char)
+      callIt("GetClearForwardDirection(char)", ga.GetClearForwardDirection, char)
+    end
+  else
+    note("no GoalkeeperActions module")
+  end
+  if not fired and role and type(role.HandleInputBegan) == "function" then
+    local ctl = requirePath("Modules.Gameplay.Controls")
+    if ctl and type(ctl.CreateInput) == "function" then
+      for _, act in ipairs({ "Shoot", "Kick", "Clear", "Punch", "KeeperClear", "GoalkeeperClear" }) do
+        if fired then break end
+        local okI, input = pcall(function() return ctl.CreateInput(act) end)
+        if okI and input ~= nil then
+          callIt("role.HandleInputBegan(" .. act .. ")", role.HandleInputBegan, input, false)
+        end
+      end
+    end
+  end
+  local msg = reason .. ": " .. (fired and "SENT " or "none sent") .. " | " .. table.concat(notes, " | ")
+  if #msg > 700 then msg = msg:sub(1, 700) end
+  S.punchNote = msg
+  pushRing(S.punchLog, msg)
+  return fired
+end
+
 local function scanText()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
@@ -660,14 +879,18 @@ local function scanText()
     S.selfSet = true
     local ok1 = pcall(function() char:SetAttribute("ActiveGoalkeeper", false) end)
     S.selfSet = false
-    local offRes = matchFn("IsGoalkeeperCharacter", char)
+    local offRes = rawMatchFn("IsGoalkeeperCharacter", char)
     S.selfSet = true
     local ok2 = pcall(function() char:SetAttribute("ActiveGoalkeeper", true) end)
     S.selfSet = false
-    local onRes = matchFn("IsGoalkeeperCharacter", char)
+    local onRes = rawMatchFn("IsGoalkeeperCharacter", char)
     S.scanTest = "cleared->" .. tostring(offRes) .. " (set ok=" .. tostring(ok1) .. "), set->" .. tostring(onRes) .. " (set ok=" .. tostring(ok2) .. ")"
     add("TEST flag flip: " .. S.scanTest)
   end
+  add("PRED WRAP: " .. tostring(S.predNote) .. " roleGkForced=" .. tostring(S.roleGkForced))
+  add("PUNCH: fires=" .. tostring(S.punchFires) .. " tries=" .. tostring(S.punchTries) .. " last=" .. tostring(S.punchNote))
+  add("PUNCH LOG(" .. #S.punchLog .. "):")
+  for i = math.max(1, #S.punchLog - 6), #S.punchLog do add("  " .. S.punchLog[i]) end
   add("DIVE VERDICT: " .. tostring(S.diveVerdict))
   add("DIVE CTX: " .. tostring(S.diveAt))
   add("GEOMETRY: " .. ctxNow())
@@ -754,7 +977,9 @@ local function refresh()
   local dmg = S.dmg == true and "immune" or (S.dmg == false and "hittable" or "dmg ?")
   local dv = tostring(S.diveVerdict or "-")
   if #dv > 30 then dv = dv:sub(1, 30) end
-  ui.status.Text = role .. "  " .. dmg .. "  pin " .. tostring(S.pinFixes) .. "\ndive: " .. dv
+  local pv = tostring(S.punchNote or "-")
+  if #pv > 40 then pv = pv:sub(1, 40) end
+  ui.status.Text = role .. "  " .. dmg .. "  pin " .. tostring(S.pinFixes) .. "\ndive: " .. dv .. "\npunch: " .. pv
 end
 
 local function buildUi()
@@ -765,7 +990,7 @@ local function buildUi()
   pcall(function() gui.Parent = player:WaitForChild("PlayerGui") end)
   if not gui.Parent then pcall(function() gui.Parent = game:GetService("CoreGui") end) end
   local frame = Instance.new("Frame")
-  frame.Size = UDim2.new(0, 230, 0, 186)
+  frame.Size = UDim2.new(0, 230, 0, 232)
   frame.Position = UDim2.new(0, 20, 0, 140)
   frame.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
   frame.BorderSizePixel = 0
@@ -793,14 +1018,19 @@ local function buildUi()
     pcall(function() writefile("illegal-gk-scan.txt", text) end)
     refresh()
   end)
-  ui.btnUnload = makeBtn(frame, "UNLOAD [H]", 94, function()
+  ui.btnPunch = makeBtn(frame, "PUNCH (keeper clear) [P]", 94, function()
+    local okP, errP = pcall(tryKeeperClear, "button")
+    if not okP then S.errs += 1 S.lastErr = tostring(errP) end
+    refresh()
+  end)
+  ui.btnUnload = makeBtn(frame, "UNLOAD [H]", 126, function()
     S.alive = false
     if env.IllegalGKStop == unload then env.IllegalGKStop = nil end
     pcall(function() gui:Destroy() end)
   end)
   local status = Instance.new("TextLabel")
-  status.Size = UDim2.new(1, -20, 0, 50)
-  status.Position = UDim2.new(0, 10, 0, 130)
+  status.Size = UDim2.new(1, -20, 0, 76)
+  status.Position = UDim2.new(0, 10, 0, 158)
   status.BackgroundTransparency = 1
   status.TextColor3 = Color3.fromRGB(190, 205, 230)
   status.TextSize = 12
@@ -871,12 +1101,20 @@ local function tick()
     watchAttr(char)
     if not S.ctl then installWalkBlock() end
     if not S.roleMod then installRoleHook() end
+    if S.on then installPredWrap() end
     if S.on then
       pinKeeper(char)
       if now >= S.lastPin + 1 then
         S.lastPin = now
         readState()
         trySetters(char)
+      end
+    end
+    if S.pendingPunch and now >= S.pendingPunch then
+      S.pendingPunch = nil
+      if S.on then
+        local okP, errP = pcall(tryKeeperClear, S.punchReason or "auto")
+        if not okP then S.errs += 1 S.lastErr = tostring(errP) end
       end
     end
     if now >= S.nextPosLog then
@@ -911,6 +1149,12 @@ local function bindKeys()
       if input.KeyCode == Enum.KeyCode.G then
         S.on = not S.on
         refresh()
+      elseif input.KeyCode == Enum.KeyCode.P then
+        if S.on then
+          local okP, errP = pcall(tryKeeperClear, "key P")
+          if not okP then S.errs += 1 S.lastErr = tostring(errP) end
+          refresh()
+        end
       elseif input.KeyCode == Enum.KeyCode.H then
         S.alive = false
         if env.IllegalGKStop == unload then env.IllegalGKStop = nil end
