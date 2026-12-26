@@ -1,5 +1,24 @@
 --[[
-    Illegal Soccer - Fly v23  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v24  (Roblox / Delta executor, MuMu Player)
+
+    v24 (after the v23 video - alt unfreezes + moves on main, but root y stayed 4 and never climbed):
+      * WHY IT NEVER CLIMBED: the panel read "FLY: ON [CFRAME] y=4 v=17" with AUTO BALL OFF
+        and LOOK ON. LOOK mode aimed straight along the camera (level / down at the pitch),
+        so the flight target never went above standing height, and with AUTO BALL off +
+        no key held there was no idle lift either. LOOK now add an upward bias (+0.45)
+        so it climb as it fly, the ball hover is 6.5, the idle hover is ground + 8 in
+        EVERY mode (auto on or off), and vertical speed is full speed (was 0.8x).
+      * CLIMB-FIRST STREAM: when most of the distance left to the target is vertical, the
+        stream spend its whole speed budget on y so the climb is not slowed by horizontal travel.
+      * PKT gains a VERT mode (cycle POS -> VERT -> AUTO -> FULL -> OFF): position + the one
+        vertical-speed byte (b10 = vy x2) only, leaving the rest of the game's state bytes
+        alone - try it when flying up if POS still keep you on the ground.
+      * Stream default 30/s (auto-slow floor 14, recover to 30). Config is version-stamped:
+        the first v24 load resets the saved LOOK/AUTO toggles (the old file had LOOK:ON /
+        AUTO BALL:OFF saved) and the crushed stream speed.
+      * Status line + diag now show root y (ry), stream y (ny) and target y (ty) so a
+        screenshot / scan tells whether the server or the script kept you down.
+      * Panel title finally say v24 (it still said v18).
 
     v23 (after the v22 test - "making more progress, still pulled back after ~1 s, main can't see it"):
       * The v21/v22 packets wrote the motion bytes (b9-b14) on EVERY packet; main lost
@@ -314,7 +333,7 @@ local S = {
   smooth = 12,
   look = false,
   auto = true,
-  hover = 4.5,
+  hover = 6.5,
   groundY = nil, ballRange = 220, ballDist = nil,
   mode = "AUTO",
   effective = "CFRAME",
@@ -329,7 +348,7 @@ local S = {
   holdUp = false, holdDown = false,
   gentle = false, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
-  netPos = nil, netLast = 0, netMax = 20, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
+  netPos = nil, netLast = 0, netMax = 30, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
   pktMode = "POS", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
   patchSt = nil, standOff = nil, floorTick = 0, camOff = nil,
   lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
@@ -360,6 +379,9 @@ local function loadCfg()
     if type(isfile) == "function" and type(readfile) == "function" and isfile(CFG_FILE) then
       local t = readfile(CFG_FILE)
       if type(t) ~= "string" then return end
+      -- v24: old saved toggles (LOOK:ON / AUTO BALL:OFF) and a crushed stream speed are
+      -- reset once on the first v24 load; after that the file carry "v":24 and work as usual.
+      if not t:find('"v"%s*:%s*24') then S.look = false; S.auto = true; S.netMax = 30 end
       local sp = t:match('"speed"%s*:%s*([%d%.]+)')
       if sp then S.speed = math.clamp(tonumber(sp) or 70, 10, 400) end
       local sm = t:match('"smooth"%s*:%s*([%d%.]+)')
@@ -384,7 +406,7 @@ end
 local function saveCfg()
   pcall(function()
     if type(writefile) == "function" then
-      writefile(CFG_FILE, string.format('{"speed":%d,"smooth":%d,"look":%s,"auto":%s,"mode":"%s","netMax":%d,"airFlag":%s,"pkt":"%s"}',
+      writefile(CFG_FILE, string.format('{"v":24,"speed":%d,"smooth":%d,"look":%s,"auto":%s,"mode":"%s","netMax":%d,"airFlag":%s,"pkt":"%s"}',
         math.floor(S.speed + 0.5), math.floor(S.smooth + 0.5),
         S.look and "true" or "false", S.auto and "true" or "false", S.mode,
         math.floor((S.netMax or 45) + 0.5), S.airFlag and "true" or "false", S.pktMode or "FULL"))
@@ -608,7 +630,23 @@ S.advanceNet = function(now)
   if dist <= lim then
     S.netPos = S.pos
   else
-    S.netPos = S.netPos + delta.Unit * lim
+    -- v24: climb first - if most of what is left is vertical, put the whole budget on y
+    local hy = math.abs(delta.Y)
+    local hh = math.sqrt(delta.X * delta.X + delta.Z * delta.Z)
+    if hy > 0.3 and hy > hh * 0.5 then
+      local stepY = math.min(hy, lim)
+      local rest = lim - stepY
+      local ny = S.netPos.Y + ((delta.Y > 0) and stepY or -stepY)
+      local nx, nz = S.netPos.X, S.netPos.Z
+      if rest > 0 and hh > 1e-4 then
+        local f = math.min(1, rest / hh)
+        nx = nx + delta.X * f
+        nz = nz + delta.Z * f
+      end
+      S.netPos = Vector3.new(nx, ny, nz)
+    else
+      S.netPos = S.netPos + delta.Unit * lim
+    end
   end
   local gyN = S.groundY
   if gyN and S.netPos.Y < gyN then S.netPos = Vector3.new(S.netPos.X, gyN, S.netPos.Z) end
@@ -716,7 +754,7 @@ local function pushUi(now)
       if S.effective == "CTRL3D" then
         S.status.Text = string.format("FLY: ON (game ctrl)  y=%.0f  moves %d", S.pos and S.pos.Y or 0, S.drives)
       else
-        S.status.Text = string.format("FLY: ON [%s]  y=%.0f  v=%.0f", S.effective, S.pos and S.pos.Y or 0, (S.vel or ZERO).Magnitude)
+        S.status.Text = string.format("FLY: ON [%s] ty=%.0f ry=%.0f ny=%.0f v=%.0f", S.effective, S.pos and S.pos.Y or 0, (S.root and S.root.Position.Y) or 0, (S.netPos and S.netPos.Y) or 0, (S.vel or ZERO).Magnitude)
       end
       if not S.airMask then S.status.Text = S.status.Text .. "  (jump once, FLY off)" end
     else
@@ -726,7 +764,7 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v23 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d anch %s %s ry %.1f ny %.1f pull %d",
+      S.diag.Text = string.format("v24 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d anch %s %s ry %.1f ny %.1f pull %d",
         S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 20, S.srvCorr, S.tpCount or 0, S.bufPatched,
         (S.anchorFly and root.Anchored) and "yes" or "no", S.pktMode or "POS", root.Position.Y, (S.netPos and S.netPos.Y or 0), S.pulls or 0)
     else
@@ -774,12 +812,15 @@ local function steer(curPos, root, hum, now)
   local speed = S.speed
   if manualActive then
     if S.look then
-      local dir = look + move * 0.6 + Vector3.new(0, vertical, 0) * 0.8
+      -- v24: LOOK used to aim flat along a level camera and never climb. Add an upward
+      -- bias so LOOK always gain height (camera pitched up = climb even faster).
+      local bias = (look.Y < 0.25) and 0.45 or 0.15
+      local dir = look + move * 0.6 + Vector3.new(0, bias + vertical * 0.8, 0)
       if dir.Magnitude > 1 then dir = dir.Unit end
       targetVel = dir * speed
     else
       if move.Magnitude > 0.05 then targetVel = targetVel + move * speed end
-      if vertical ~= 0 then targetVel = targetVel + Vector3.new(0, vertical * speed * 0.8, 0) end
+      if vertical ~= 0 then targetVel = targetVel + Vector3.new(0, vertical * speed, 0) end
     end
   elseif S.auto then
     -- v12: only chase a ball that is actually near us (the lobby has a parked
@@ -809,11 +850,22 @@ local function steer(curPos, root, hum, now)
     if targetVel == ZERO then
       local gyH = S.groundY
       if gyH then
-        local hoverY = gyH + math.max(S.hover or 4.5, 5)
+        local hoverY = gyH + math.max(S.hover or 6.5, 6)
         local dyH = hoverY - curPos.Y
         if math.abs(dyH) > 0.3 then
           targetVel = Vector3.new(0, math.clamp(dyH * 4, -speed, speed), 0)
         end
+      end
+    end
+  end
+  -- v24: idle hover in EVERY mode (also with AUTO BALL off): pressing F lift to ground + 8
+  if targetVel == ZERO and not manualActive then
+    local gyH2 = S.groundY
+    if gyH2 then
+      local hoverY2 = gyH2 + 8
+      local dyH2 = hoverY2 - curPos.Y
+      if math.abs(dyH2) > 0.3 then
+        targetVel = Vector3.new(0, math.clamp(dyH2 * 4, -speed, speed), 0)
       end
     end
   end
@@ -975,14 +1027,14 @@ local function step(dt)
     if (S.adaptCorr or 0) ~= c then
       S.adaptCorr = c
       S.adaptCalm = 0
-      if (S.netMax or 20) > 12 then
-        S.netMax = math.max(12, (S.netMax or 20) * 0.85)
+      if (S.netMax or 30) > 14 then
+        S.netMax = math.max(14, (S.netMax or 30) * 0.85)
         S.adaptCut = (S.adaptCut or 0) + 1
       end
     else
       S.adaptCalm = (S.adaptCalm or 0) + 1
-      if S.adaptCalm >= 2 and (S.netMax or 20) < 24 then
-        S.netMax = math.min(24, (S.netMax or 20) * 1.15)
+      if S.adaptCalm >= 2 and (S.netMax or 30) < 30 then
+        S.netMax = math.min(30, (S.netMax or 30) * 1.15)
         S.adaptCalm = 0
       end
     end
@@ -1647,6 +1699,10 @@ local function patchBuf(b, pos)
     -- v21: write the motion block on EVERY packet while flying (AUTO or FULL). v20's
     -- AUTO skipped it below ground + 0.35, so the packet still said "standing still
     -- on the ground" while the position said otherwise and the server pinned y down.
+    if pm == "VERT" and #tb >= 16 then
+      -- v24: only the vertical-speed byte (the REC jump rows went 56 .. 0 .. -58 = vy x2)
+      tb[10] = s8((S.netVY or 0) * 2)
+    end
     if (pm == "FULL" or pm == "AUTO") and #tb >= 16 then
       local vy = S.netVY or 0
       local dx, dz = S.netDirX or 0, S.netDirZ or 0
@@ -2372,7 +2428,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v18"
+  title.Text = "ILLEGAL FLY  v24"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -2550,14 +2606,15 @@ local function buildUi()
 
   local pktBtn = mkBtn(f, "PKT: POS only  (v15 packet)", 8, 418, 220, 30, 10)
   pktBtn.MouseButton1Click:Connect(function()
-    local order = { "POS", "AUTO", "FULL", "OFF" }
+    local order = { "POS", "VERT", "AUTO", "FULL", "OFF" }
     local at = 1
     for i, m in ipairs(order) do if m == S.pktMode then at = i end end
     S.pktMode = order[(at % #order) + 1]
     saveCfg()
     if refreshUi then refreshUi() end
     if S.status then
-      if S.pktMode == "AUTO" then S.status.Text = "PKT AUTO: pos always, + air state once you leave the ground"
+      if S.pktMode == "VERT" then S.status.Text = "PKT VERT: x/y/z + vertical speed byte only"
+      elseif S.pktMode == "AUTO" then S.status.Text = "PKT AUTO: pos always, + air state once you leave the ground"
       elseif S.pktMode == "FULL" then S.status.Text = "PKT FULL: pos + move dir + vy + air state"
       elseif S.pktMode == "POS" then S.status.Text = "PKT POS: x/y/z only (v15 packet, state bytes untouched)"
       else S.status.Text = "PKT OFF: the game's own packet, nothing patched" end
@@ -2620,11 +2677,12 @@ local function buildUi()
       S.modeBtn.BackgroundColor3 = (S.mode == "CTRL3D" or S.autoSwitched) and COL_WARN or COL_OFF
     end
     if S.airBtn then
-      if S.pktMode == "AUTO" then S.airBtn.Text = "PKT: AUTO  (pos + air state when airborne)"
+      if S.pktMode == "VERT" then S.airBtn.Text = "PKT: VERT  (pos + vertical speed byte)"
+      elseif S.pktMode == "AUTO" then S.airBtn.Text = "PKT: AUTO  (pos + air state when airborne)"
       elseif S.pktMode == "FULL" then S.airBtn.Text = "PKT: FULL  (pos + move + air state)"
       elseif S.pktMode == "POS" then S.airBtn.Text = "PKT: POS only  (v15 packet)"
       else S.airBtn.Text = "PKT: OFF  (game packet untouched)" end
-      S.airBtn.BackgroundColor3 = (S.pktMode == "AUTO" or S.pktMode == "FULL") and COL_ON or COL_OFF
+      S.airBtn.BackgroundColor3 = (S.pktMode == "AUTO" or S.pktMode == "FULL" or S.pktMode == "VERT") and COL_ON or COL_OFF
     end
     if S.netLabel then S.netLabel.Text = string.format("stream %d/s", math.floor((S.netMax or 20) + 0.5)) end
     if S.spdLabel then S.spdLabel.Text = string.format("SPD %d", math.floor(S.speed + 0.5)) end
@@ -2701,7 +2759,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v21 loaded: press F (or tap FLY) - stream 30/s, full motion packet, hover lift"
+return "Illegal Fly v24 loaded: press F (or tap FLY) - LOOK climbs, hover ground+8, stream 30/s, PKT VERT option"
 
 
 
