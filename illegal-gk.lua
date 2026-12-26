@@ -1,15 +1,16 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v3
---  ONE thing only: keeps you the goalkeeper ANYWHERE on the field by
---  holding the game's ActiveGoalkeeper flag on your character (and any
---  other keeper flag the game uses). It never walks you anywhere.
---  Buttons: GK ANYWHERE  ON/OFF  |  SCAN  |  UNLOAD  (keys: G, H)
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v4
+--  Holds the game's keeper flag on YOUR character anywhere on the field
+--  (ActiveGoalkeeper attribute + any keeper-ish attribute the game uses).
+--  Never walks you. Buttons: GK ANYWHERE ON/OFF | SCAN | UNLOAD [H]  (key G)
+--  v4: SCAN also sniffs game remotes (what the server/game send when you
+--  really become keeper), ProximityPrompts, keeper value objects, the
+--  attribute change log, and every keeper-ish MatchSettings function.
 -- ============================================================
 
-local VERSION = "3"
+local VERSION = "4"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 local player = Players.LocalPlayer
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -23,9 +24,20 @@ local S = {
   char = nil, ui = nil, conns = {},
   setterTried = {}, setterNote = "-",
   scanTest = "-",
+  selfSet = false,
+  attrLog = {},
+  outLog = {}, inLog = {},
+  inHook = false, hookErr = "none", hookOk = false,
+  outN = 0, inN = 0,
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
+local SKIP = {
+  MovementUpdate = true, MovementSnapshot = true, MovementCorrection = true,
+  MovementRehandshake = true, DiagnosticPing = true, StreamStall = true,
+  MovementBoost = true, Typing = true, Presence = true, State = true,
+}
+local RING = 70
 
 local function requireMatch()
   local ok, mod = pcall(function()
@@ -51,6 +63,53 @@ local function matchFn(name, arg)
   return nil
 end
 
+-- compact one-line description of a value (for the remote sniffer)
+local function descVal(v, depth)
+  depth = depth or 0
+  local okT, t = pcall(typeof, v)
+  if not okT then t = type(v) end
+  if t == "Vector3" or t == "Vector2" or t == "CFrame" or t == "Color3" or t == "UDim2" or t == "Instance" then return tostring(v) end
+  if t == "table" and depth < 2 then
+    local parts, n = {}, 0
+    for k, val in pairs(v) do
+      n += 1
+      if n > 8 then parts[#parts + 1] = "..."; break end
+      parts[#parts + 1] = tostring(k) .. "=" .. descVal(val, depth + 1)
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  return t .. ":" .. tostring(v)
+end
+
+local function descArgs(...)
+  local packed = table.pack(...)
+  local parts = {}
+  for i = 1, math.min(packed.n, 8) do parts[i] = descVal(packed[i]) end
+  return table.concat(parts, " | ")
+end
+
+local function pushRing(ring, line)
+  ring[#ring + 1] = line
+  if #ring > RING then table.remove(ring, 1) end
+end
+
+-- record outgoing remote calls (skip movement chatter)
+local function recordFire(selfObj, ...)
+  local okN, nm = pcall(function() return selfObj.Name end)
+  if not okN or type(nm) ~= "string" or SKIP[nm] then return end
+  S.outN += 1
+  local okA, args = pcall(descArgs, ...)
+  pushRing(S.outLog, nm .. "(" .. (okA and args or "?") .. ")")
+end
+
+-- record incoming remote events (skip movement chatter)
+local function recordIncoming(nm, ...)
+  if SKIP[nm] then return end
+  S.inN += 1
+  local okA, args = pcall(descArgs, ...)
+  pushRing(S.inLog, nm .. "(" .. (okA and args or "?") .. ")")
+end
+
 -- write true to every keeper-ish boolean attribute on the character
 local function pinKeeper(char)
   if not S.on or not char then return end
@@ -66,7 +125,9 @@ local function pinKeeper(char)
   for k in pairs(S.names) do
     local ok2, cur = pcall(function() return char:GetAttribute(k) end)
     if ok2 and cur ~= true then
+      S.selfSet = true
       pcall(function() char:SetAttribute(k, true) end)
+      S.selfSet = false
       S.pinFixes += 1
     end
   end
@@ -89,6 +150,17 @@ local function trySetters(char)
       end
     end
   end
+end
+
+local function watchAttr(char)
+  if not char or S.attrChar == char then return end
+  S.attrChar = char
+  pcall(function()
+    char:GetAttributeChangedSignal("ActiveGoalkeeper"):Connect(function()
+      local v = char:GetAttribute("ActiveGoalkeeper")
+      pushRing(S.attrLog, string.format("%.2f ActiveGoalkeeper=%s %s", os.clock() % 1000, tostring(v), S.selfSet and "pin" or "GAME"))
+    end)
+  end)
 end
 
 local function readState()
@@ -123,12 +195,84 @@ local function keeperRemotes()
   for _, d in ipairs(desc) do
     if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
       local n = d.Name:lower()
-      if n:find("keeper", 1, true) or n:find("goalkeeper", 1, true) then
+      if n:find("keeper", 1, true) or n:find("goalkeeper", 1, true) or n:find("gk", 1, true)
+        or n:find("zone", 1, true) or n:find("role", 1, true) or n:find("force", 1, true) then
         list[#list + 1] = d:GetFullName() .. " [" .. d.ClassName .. "]"
       end
     end
   end
   return list
+end
+
+local function scanKeepersWorld()
+  local out = {}
+  local n = 0
+  local function walk(node, depth)
+    if n >= 26 or depth > 6 then return end
+    local ok, kids = pcall(function() return node:GetChildren() end)
+    if not ok then return end
+    for _, c in ipairs(kids) do
+      local nm = tostring(c.Name):lower()
+      local hit = nm:find("keeper", 1, true) or nm:find("goalkeeper", 1, true) or nm == "gk"
+      if hit then
+        n += 1
+        local extra = ""
+        if c:IsA("BoolValue") or c:IsA("StringValue") or c:IsA("ObjectValue") or c:IsA("IntValue") or c:IsA("NumberValue") then
+          local okV, v = pcall(function() return c.Value end)
+          extra = "=" .. tostring(okV and v or "?")
+        end
+        local attrs = {}
+        local okA, at = pcall(function() return c:GetAttributes() end)
+        if okA and type(at) == "table" then
+          for k, v in pairs(at) do attrs[#attrs + 1] = tostring(k) .. "=" .. tostring(v) end
+        end
+        out[#out + 1] = c:GetFullName() .. " [" .. c.ClassName .. "]" .. extra .. (#attrs > 0 and (" attrs:" .. table.concat(attrs, ",")) or "")
+      elseif c:IsA("Folder") or c:IsA("Model") or c:IsA("Configuration") or c:IsA("Actor") then
+        walk(c, depth + 1)
+      end
+    end
+  end
+  pcall(walk, game:GetService("Workspace"), 1)
+  pcall(walk, RS, 1)
+  return out
+end
+
+local function scanPrompts()
+  local out = {}
+  local ok, desc = pcall(function() return game:GetService("Workspace"):GetDescendants() end)
+  if not ok or type(desc) ~= "table" then return out end
+  for _, d in ipairs(desc) do
+    if d:IsA("ProximityPrompt") then
+      local n = d.Name:lower()
+      if n:find("keeper", 1, true) or n:find("goal", 1, true) or n:find("gk", 1, true) or n:find("kit", 1, true) or #out < 8 then
+        out[#out + 1] = d:GetFullName() .. " action=" .. tostring(d.ActionText) .. " obj=" .. tostring(d.ObjectText)
+      end
+      if #out >= 26 then break end
+    end
+  end
+  return out
+end
+
+local function scanMatchDeep()
+  local out = {}
+  if not matchMod then matchMod = requireMatch() end
+  if not matchMod then return out end
+  for name, v in pairs(matchMod) do
+    if type(v) == "table" then
+      local sub = {}
+      for k, vv in pairs(v) do
+        local s = tostring(k) .. "=" .. descVal(vv)
+        local sl = s:lower()
+        if sl:find("keeper", 1, true) or sl:find("goal", 1, true) or sl:find("zone", 1, true) then sub[#sub + 1] = s end
+      end
+      if #sub > 0 then out[#out + 1] = tostring(name) .. ": " .. table.concat(sub, " ") end
+    end
+  end
+  local keys = {}
+  for k, v in pairs(matchMod) do keys[#keys + 1] = tostring(k) .. ":" .. typeof(v) end
+  table.sort(keys)
+  out[#out + 1] = "keys=" .. table.concat(keys, ", ")
+  return out
 end
 
 local function scanText()
@@ -138,7 +282,9 @@ local function scanText()
   local char = S.char
   add("=== GK ANYWHERE v" .. VERSION .. " SCAN ===")
   add("ON=" .. tostring(S.on) .. " pinFixes=" .. tostring(S.pinFixes) .. " errs=" .. tostring(S.errs) .. " lastErr=" .. tostring(S.lastErr))
-  add("pinNames=" .. table.concat((function() local t = {} for k in pairs(S.names) do t[#t+1] = tostring(k) end return t end)(), ","))
+  local pn = {}
+  for k in pairs(S.names) do pn[#pn + 1] = tostring(k) end
+  add("pinNames=" .. table.concat(pn, ","))
   add("IsGoalkeeperCharacter=" .. tostring(S.gk) .. " IsGoalkeeperDamageEnabled=" .. tostring(S.dmg)
     .. " IsGoalkeeperZoneMode=" .. tostring(S.zone) .. " AreGoalkeeperPathsEnabled=" .. tostring(S.paths))
   local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -148,16 +294,31 @@ local function scanText()
   add("char keeper attrs=" .. (#ca > 0 and table.concat(ca, ", ") or "(none)"))
   local pa = keeperAttrs(player)
   add("player keeper attrs=" .. (#pa > 0 and table.concat(pa, ", ") or "(none)"))
-  add("keeper remotes=" .. (#keeperRemotes() > 0 and table.concat(keeperRemotes(), " | ") or "(none)"))
-  -- experiment: does clearing the flag make the game say NOT keeper, and setting it say yes?
+  local kr = keeperRemotes()
+  add("keeper remotes=" .. (#kr > 0 and table.concat(kr, " | ") or "(none)"))
   if char then
-    local ok1, before = pcall(function() char:SetAttribute("ActiveGoalkeeper", false) end)
+    S.selfSet = true
+    local ok1 = pcall(function() char:SetAttribute("ActiveGoalkeeper", false) end)
+    S.selfSet = false
     local offRes = matchFn("IsGoalkeeperCharacter", char)
-    local ok2, _ = pcall(function() char:SetAttribute("ActiveGoalkeeper", true) end)
+    S.selfSet = true
+    local ok2 = pcall(function() char:SetAttribute("ActiveGoalkeeper", true) end)
+    S.selfSet = false
     local onRes = matchFn("IsGoalkeeperCharacter", char)
     S.scanTest = "cleared->" .. tostring(offRes) .. " (set ok=" .. tostring(ok1) .. "), set->" .. tostring(onRes) .. " (set ok=" .. tostring(ok2) .. ")"
     add("TEST flag flip: " .. S.scanTest)
   end
+  add("hook=" .. tostring(S.hookOk) .. " hookErr=" .. tostring(S.hookErr) .. " outN=" .. tostring(S.outN) .. " inN=" .. tostring(S.inN))
+  add("ATTR LOG(" .. #S.attrLog .. "):")
+  for i = math.max(1, #S.attrLog - 14), #S.attrLog do add("  " .. S.attrLog[i]) end
+  add("OUT remotes(" .. #S.outLog .. "):")
+  for i = math.max(1, #S.outLog - 34), #S.outLog do add("  " .. S.outLog[i]) end
+  add("IN remotes(" .. #S.inLog .. "):")
+  for i = math.max(1, #S.inLog - 34), #S.inLog do add("  " .. S.inLog[i]) end
+  add("KEEPER WORLD:")
+  for _, l in ipairs(scanKeepersWorld()) do add("  " .. l) end
+  add("PROMPTS:")
+  for _, l in ipairs(scanPrompts()) do add("  " .. l) end
   if matchMod then
     local names = {}
     for k, v in pairs(matchMod) do
@@ -166,6 +327,8 @@ local function scanText()
     table.sort(names)
     add("match keeper fns=" .. table.concat(names, ", "))
   end
+  add("MATCH DEEP:")
+  for _, l in ipairs(scanMatchDeep()) do add("  " .. l) end
   return table.concat(out, "\n")
 end
 
@@ -259,15 +422,67 @@ local function buildUi()
   refresh()
 end
 
+-- hook every remote (namecall) and every inbound RemoteEvent to log traffic
+local function installSniff()
+  local okH, errH = pcall(function()
+    local wrap = (type(newcclosure) == "function" and newcclosure) or function(f) return f end
+    local old = nil
+    local hookFn = function(selfObj, ...)
+      if not S.inHook then
+        local okM, method = pcall(function() return getnamecallmethod() end)
+        if okM and method == "FireServer" then
+          S.inHook = true
+          pcall(recordFire, selfObj, ...)
+          S.inHook = false
+        end
+      end
+      return old(selfObj, ...)
+    end
+    if type(hookmetamethod) == "function" then
+      old = hookmetamethod(game, "__namecall", wrap(hookFn))
+    elseif type(getrawmetatable) == "function" then
+      local mt = getrawmetatable(game)
+      old = mt.__namecall
+      if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
+      mt.__namecall = wrap(hookFn)
+      if type(setreadonly) == "function" then pcall(setreadonly, mt, true) end
+    else
+      error("no hookmetamethod / getrawmetatable")
+    end
+    if type(old) ~= "function" then error("no old namecall") end
+    S.hookOk = true
+  end)
+  if not okH then S.hookErr = tostring(errH) end
+  pcall(function()
+    local remotes = RS:FindFirstChild("Remotes")
+    if not remotes then return end
+    local okAll, desc = pcall(function() return remotes:GetDescendants() end)
+    if not okAll or type(desc) ~= "table" then return end
+    for _, d in ipairs(desc) do
+      if d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent") then
+        local nm = d.Name
+        pcall(function()
+          d.OnClientEvent:Connect(function(...)
+            pcall(recordIncoming, nm, ...)
+          end)
+        end)
+      end
+    end
+  end)
+end
+
 local function tick()
   local now = os.clock()
   local char = player.Character
-  if S.on and char then
-    pinKeeper(char)
-    if now >= S.lastPin + 1 then
-      S.lastPin = now
-      readState()
-      trySetters(char)
+  if char then
+    watchAttr(char)
+    if S.on then
+      pinKeeper(char)
+      if now >= S.lastPin + 1 then
+        S.lastPin = now
+        readState()
+        trySetters(char)
+      end
     end
   end
   if now >= S.nextUi then
@@ -305,6 +520,7 @@ end
 env.IllegalGKStop = unload
 
 buildUi()
+installSniff()
 readState()
 refresh()
 bindKeys()
@@ -316,4 +532,3 @@ task.spawn(function()
     task.wait(0.05)
   end
 end)
-
