@@ -1073,6 +1073,7 @@ KEY.carryJump=function(humanoid,root,reason)
   KEY.bjOk+=1
   KEY.bjNote=method
   debugInfo.ballJump=method
+  if UI.bjToggle then pcall(function() UI.bjToggle.Text="BALL JUMP: "..method end) end
  end
  task.spawn(function()
   pcall(function()
@@ -1102,7 +1103,7 @@ KEY.carryJump=function(humanoid,root,reason)
    task.wait(0.02)
   end
   if KEY.bjToken~=token then return end
-  if airborne() then done("thrust") else KEY.bjFail+=1 KEY.bjNote="failed" debugInfo.ballJump="failed" end
+  if airborne() then done("thrust") else KEY.bjFail+=1 KEY.bjNote="failed" debugInfo.ballJump="failed" if UI.bjToggle then pcall(function() UI.bjToggle.Text="BALL JUMP: FAILED" end) end end
  end)
  return true
 end
@@ -1514,6 +1515,7 @@ pcall(function()
  bjToggle.Text="BALL JUMP: ON"
  bjToggle.Parent=frame
  Instance.new("UICorner",bjToggle).CornerRadius=UDim.new(0,7)
+ UI.bjToggle=bjToggle
  bjToggle.Activated:Connect(function() cfg.ballJump=not cfg.ballJump bjToggle.Text=cfg.ballJump and "BALL JUMP: ON" or "BALL JUMP: OFF" end)
 end)
 keyConnection=UIS.InputBegan:Connect(function(input,processed)
