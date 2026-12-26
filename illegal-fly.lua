@@ -375,8 +375,8 @@ local S = {
   holdUp = false, holdDown = false,
   gentle = false, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
-  netPos = nil, netLast = 0, netMax = 30, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
-  phys = true, physBtn = nil, pktMode = "POS", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
+  netPos = nil, netLast = 0, netMax = 50, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
+  phys = false, physBtn = nil, pktMode = "AIR", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
   patchSt = nil, standOff = nil, floorTick = 0, camOff = nil,
   lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
   suspAt = 0, resumeAt = 0, gState = nil, airBytes = nil, airMask = nil, gHits = 0, airHits = 0, suspBtn = nil,
@@ -408,7 +408,8 @@ local function loadCfg()
       if type(t) ~= "string" then return end
       -- v24: old saved toggles (LOOK:ON / AUTO BALL:OFF) and a crushed stream speed are
       -- reset once on the first v24 load; after that the file carry "v":24 and work as usual.
-      if not t:find('"v"%s*:%s*2[456]') then S.look = false; S.auto = true; S.netMax = 30 end
+      local fresh = not t:find('"v"%s*:%s*27')
+      if fresh then S.look = false; S.auto = true; S.netMax = 50; S.phys = false end
       local sp = t:match('"speed"%s*:%s*([%d%.]+)')
       if sp then S.speed = math.clamp(tonumber(sp) or 70, 10, 400) end
       local sm = t:match('"smooth"%s*:%s*([%d%.]+)')
@@ -417,12 +418,13 @@ local function loadCfg()
       if t:find('"auto"%s*:%s*false') then S.auto = false end
       local nm = t:match('"netMax"%s*:%s*([%d%.]+)')
       -- v21: ignore crushed saved speeds (v20 saved 6 and loaded 4 -> crawl)
-      if nm then S.netMax = math.clamp(tonumber(nm) or 20, 12, 140) end
+      if nm and not fresh then S.netMax = math.clamp(tonumber(nm) or 50, 24, 140) end
       if t:find('"airFlag"%s*:%s*true') then S.airFlag = true end
       -- v23: POS is the packet the server accepted - a saved AUTO/FULL from v21/v22 is
       -- ignored so the next load is always the proven packet (the PKT button still cycle).
-      S.pktMode = "POS"
-      if t:find('"phys"%s*:%s*false') then S.phys = false else S.phys = true end
+      S.pktMode = "AIR"
+      if fresh then S.phys = false
+      elseif t:find('"phys"%s*:%s*false') then S.phys = false else S.phys = true end
       local md = t:match('"mode"%s*:%s*"(%u+)"')
       if md then
         for _, m in ipairs(MODES) do if m == md then S.mode = md end end
@@ -434,7 +436,7 @@ end
 local function saveCfg()
   pcall(function()
     if type(writefile) == "function" then
-      writefile(CFG_FILE, string.format('{"v":26,"speed":%d,"smooth":%d,"look":%s,"auto":%s,"mode":"%s","netMax":%d,"airFlag":%s,"pkt":"%s","phys":%s}',
+      writefile(CFG_FILE, string.format('{"v":27,"speed":%d,"smooth":%d,"look":%s,"auto":%s,"mode":"%s","netMax":%d,"airFlag":%s,"pkt":"%s","phys":%s}',
         math.floor(S.speed + 0.5), math.floor(S.smooth + 0.5),
         S.look and "true" or "false", S.auto and "true" or "false", S.mode,
         math.floor((S.netMax or 45) + 0.5), S.airFlag and "true" or "false", S.pktMode or "POS", S.phys and "true" or "false"))
@@ -834,7 +836,7 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v26 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d %s %s ry %.1f ny %.1f pull %d lost %d",
+      S.diag.Text = string.format("v27 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d %s %s ry %.1f ny %.1f pull %d lost %d",
         S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 20, S.srvCorr, S.tpCount or 0, S.bufPatched,
         S.phys and "PHYS" or ((S.anchorFly and root.Anchored) and "ANCH" or "free"), S.pktMode or "POS", root.Position.Y, (S.netPos and S.netPos.Y or 0), S.pulls or 0, S.anchLost or 0)
     else
@@ -1783,6 +1785,17 @@ local function patchBuf(b, pos)
       -- v24: only the vertical-speed byte (the REC jump rows went 56 .. 0 .. -58 = vy x2)
       tb[10] = s8((S.netVY or 0) * 2)
     end
+    if pm == "AIR" and #tb >= 16 then
+      -- v27: position + ONLY the vertical state (b9 = vy x2, b13 = 0 grounded / 1 rising / 2 falling)
+      -- leaves the horizontal stick bytes (b8/b10) exactly as the game wrote them
+      local vy = S.netVY or 0
+      tb[10] = s8(vy * 2)
+      if S.groundY and pos.Y > S.groundY + 0.3 then
+        tb[14] = (vy > 1) and 1 or 2
+      else
+        tb[14] = 0
+      end
+    end
     if (pm == "FULL" or (pm == "AUTO" and above)) and #tb >= 16 then
       local vy = S.netVY or 0
       local dx, dz = S.netDirX or 0, S.netDirZ or 0
@@ -2222,7 +2235,7 @@ end
 local function doScan()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
-  add("=== ILLEGAL FLY v25 SCAN ===")
+  add("=== ILLEGAL FLY v27 SCAN ===")
   local root, hum = getRig()
   if not root then add("no character / alive rig right now") end
   if root then
@@ -2321,11 +2334,11 @@ local function doScan()
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
   add("v18 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
-    add("PATCHST v26: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
+    add("PATCHST v27: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v26: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0) .. " anch=" .. tostring(root and root.Anchored) .. "/" .. tostring(S.anchorFly) .. " pulls=" .. tostring(S.pulls or 0) .. " lastPull=" .. tostring(S.lastPull) .. " anchLost=" .. tostring(S.anchLost or 0) .. " anchHeld=" .. tostring(S.anchHeld or 0) .. " anchSet=" .. tostring(S.anchSet or 0))
+    add("STREAM v27: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0) .. " anch=" .. tostring(root and root.Anchored) .. "/" .. tostring(S.anchorFly) .. " pulls=" .. tostring(S.pulls or 0) .. " lastPull=" .. tostring(S.lastPull) .. " anchLost=" .. tostring(S.anchLost or 0) .. " anchHeld=" .. tostring(S.anchHeld or 0) .. " anchSet=" .. tostring(S.anchSet or 0))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -2509,7 +2522,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v26"
+  title.Text = "ILLEGAL FLY  v27"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -2685,16 +2698,17 @@ local function buildUi()
   netLabel.Parent = f
   S.netLabel = netLabel
 
-  local pktBtn = mkBtn(f, "PKT: POS only  (v15 packet)", 8, 418, 220, 30, 10)
+  local pktBtn = mkBtn(f, "PKT: AIR  (up allowed)", 8, 418, 220, 30, 10)
   pktBtn.MouseButton1Click:Connect(function()
-    local order = { "POS", "VERT", "AUTO", "FULL", "OFF" }
+    local order = { "AIR", "POS", "VERT", "AUTO", "FULL", "OFF" }
     local at = 1
     for i, m in ipairs(order) do if m == S.pktMode then at = i end end
     S.pktMode = order[(at % #order) + 1]
     saveCfg()
     if refreshUi then refreshUi() end
     if S.status then
-      if S.pktMode == "VERT" then S.status.Text = "PKT VERT: x/y/z + vertical speed byte only"
+      if S.pktMode == "AIR" then S.status.Text = "PKT AIR: pos + vy + airborne state (v27)"
+      elseif S.pktMode == "VERT" then S.status.Text = "PKT VERT: x/y/z + vertical speed byte only"
       elseif S.pktMode == "AUTO" then S.status.Text = "PKT AUTO: POS on the ground, air bytes only while airborne"
       elseif S.pktMode == "FULL" then S.status.Text = "PKT FULL: pos + move dir + vy + air state"
       elseif S.pktMode == "POS" then S.status.Text = "PKT POS: x/y/z only (v15 packet, state bytes untouched)"
@@ -2703,7 +2717,7 @@ local function buildUi()
   end)
   S.airBtn = pktBtn
 
-  local physBtn = mkBtn(f, "PHYS: ON  (unanchored, others see it)", 8, 452, 220, 30, 10)
+  local physBtn = mkBtn(f, "PHYS: OFF  (anchored, no pull-back)", 8, 452, 220, 30, 10)
   physBtn.MouseButton1Click:Connect(function()
     S.phys = not S.phys
     saveCfg()
@@ -2770,11 +2784,12 @@ local function buildUi()
       S.modeBtn.BackgroundColor3 = (S.mode == "CTRL3D" or S.autoSwitched) and COL_WARN or COL_OFF
     end
     if S.physBtn then
-      S.physBtn.Text = S.phys and "PHYS: ON  (unanchored, others see it)" or "PHYS: OFF  (anchored, local only)"
+      S.physBtn.Text = S.phys and "PHYS: ON  (unanchored, can pull back)" or "PHYS: OFF  (anchored, no pull-back)"
       S.physBtn.BackgroundColor3 = S.phys and COL_ON or COL_OFF
     end
     if S.airBtn then
-      if S.pktMode == "VERT" then S.airBtn.Text = "PKT: VERT  (pos + vertical speed byte)"
+      if S.pktMode == "AIR" then S.airBtn.Text = "PKT: AIR  (pos + vy + air state)"
+      elseif S.pktMode == "VERT" then S.airBtn.Text = "PKT: VERT  (pos + vertical speed byte)"
       elseif S.pktMode == "AUTO" then S.airBtn.Text = "PKT: AUTO  (POS grounded, air bytes in the air)"
       elseif S.pktMode == "FULL" then S.airBtn.Text = "PKT: FULL  (pos + move + air state)"
       elseif S.pktMode == "POS" then S.airBtn.Text = "PKT: POS only  (v15 packet)"
@@ -2856,7 +2871,7 @@ end)
 
 genv.IllegalFlyStop = stopAll
 
-return "Illegal Fly v25 loaded: press F (or tap FLY) - whole rig anchors while flying, guard no longer pulls the stream back, PKT POS default"
+return "Illegal Fly v27 loaded: press F (or tap FLY) - anchored by default (no pull-back), PKT AIR writes the airborne bytes so the main can see you go up"
 
 
 
