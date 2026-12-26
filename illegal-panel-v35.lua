@@ -11,7 +11,7 @@ local player = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 if type(env.IllegalPanelStop) == "function" then pcall(env.IllegalPanelStop) end
 if type(env.IllegalDodgeStop) == "function" then pcall(env.IllegalDodgeStop) end
-local VERSION = "37"
+local VERSION = "38"
 
 local TUNE = {
   TickRate = 20,
@@ -41,8 +41,8 @@ local TUNE = {
   TeammateYieldMargin = 4,
   MarkCoverDistance = 8,
   MarkGoalRadius = 22,
-  GK = { lineOffset = 3, maxOffset = 10, nearPost = 0.30, rushRange = 24, outFrac = 0.22, saveEta = 0.85, saveRange = 30, goalHalf = 9 },
-  Spin = { speed = 12.0 },
+  GK = { lineOffset = 2, maxOffset = 4, nearPost = 0.30, rushRange = 22, outFrac = 0.10, saveEta = 0.9, saveRange = 34, goalHalf = 9, bodyReach = 2.4, saveHeight = 9, pounceRange = 8, pounceCooldown = 1.1, pounceHold = 0.18 },
+  Spin = { speed = 18.0 },
   DiveChain = { max = 4, reset = 1.4 },
   KeeperReach = 3.2,
   KeeperDiveReach = 5.5,
@@ -51,7 +51,7 @@ local TUNE = {
   Dive = { minDist = 2.5, maxDist = 26, maxY = 8, cooldown = 0.55, releaseAt = 0.42, animStopAt = 0.28, rearmAt = 0.75, inputReleaseAt = 0.14 },
   CarryJump = { range = 6.5, cooldown = 0.9, hold = 0.14 },
   Pass = { minDist = 8, maxDist = 65, lane = 4, lead = 0.25, leadCap = 4, cooldown = 1.1 },
-  Dribble = { range = 9, cooldown = 0.4, hold = 0.115 },
+  Dribble = { range = 7.5, touchRange = 3.4, closing = 2.5, cooldown = 0.45, hold = 0.115 },
   Sprint = { carryGap = 8 },
   Runs = { aheadMin = 10, aheadMax = 16, gap = 5 },
   Follow = { time = 1.2 },
@@ -148,6 +148,7 @@ local S = {
   diveStart = -99, diveStage = 0, diveCooldownUntil = 0, diveHits = 0, diveFails = 0, diveNote = "", diveTimingsDone = false,
   diveAnimIds = nil, diveRetry = nil, rolePinnedFor = nil, rolePinnedAt = 0, carryJumpAt = -10, lastEvadeJump = -10, evadeDir = nil, evadeKind = nil,
   diveChain = 0, diveChainAt = -99, spinAngle = 0, spinLast = 0, spinJoint = nil, spinOrig = nil, spinFacing = nil,
+  spinJoints = nil, spinChar = nil, pinRoleDive = nil, pinRoleGk = nil, pinMatch = nil, pinChar = nil, pinAttrChar = nil, pinAttrPrev = nil, pinActive = false, nextKeeperJump = 0, diveDir = nil,
 }
 
 local DBG = { mode = "", clearance = nil, required = nil, heldFor = 0, flickSafe = nil, ownKeeperSafe = nil, plan = nil, note = "" }
@@ -459,28 +460,54 @@ end
 
 AI.pinKeeper = function(character)
   if not character then return end
+  if S.pinAttrChar ~= character then
+    local ok, prev = pcall(function() return character:GetAttribute("ActiveGoalkeeper") end)
+    S.pinAttrChar = character
+    S.pinAttrPrev = (ok and prev == true) or false
+  end
   pcall(function() character:SetAttribute("ActiveGoalkeeper", true) end)
   local role = M.get("gkRole")
   if type(role) == "table" then
-    if type(role.IsDiveControl) == "function" and not S.roleDiveWrapped then
-      S.roleDiveWrapped = true
+    if type(role.IsDiveControl) == "function" and not S.pinRoleDive then
+      S.pinRoleDive = role.IsDiveControl
       pcall(function() role.IsDiveControl = function(...) return true end end)
     end
-    if type(role.IsGoalkeeper) == "function" and not S.roleGkWrapped then
-      S.roleGkWrapped = true
+    if type(role.IsGoalkeeper) == "function" and not S.pinRoleGk then
+      S.pinRoleGk = role.IsGoalkeeper
       pcall(function() role.IsGoalkeeper = function(...) return true end end)
     end
     if type(role.UpdateControlState) == "function" then pcall(role.UpdateControlState) end
   end
   local match = M.get("match")
   if type(match) == "table" then
+    S.pinMatch = S.pinMatch or {}
     for _, fnName in ipairs({ "IsGoalkeeperCharacter", "IsGoalkeeper", "IsGoalkeeperPlayer", "IsGoalkeeperDamageEnabled", "AreGoalkeeperPathsEnabled", "IsGoalkeeperZoneMode" }) do
-      if type(match[fnName]) == "function" and not W.keeperOrig[fnName] then
-        W.keeperOrig[fnName] = match[fnName]
+      if type(match[fnName]) == "function" and not S.pinMatch[fnName] then
+        S.pinMatch[fnName] = match[fnName]
         pcall(function() match[fnName] = function(...) return true end end)
       end
     end
   end
+end
+
+AI.unpinKeeper = function()
+  local role = M.get("gkRole")
+  if type(role) == "table" then
+    if S.pinRoleDive then pcall(function() role.IsDiveControl = S.pinRoleDive end) end
+    if S.pinRoleGk then pcall(function() role.IsGoalkeeper = S.pinRoleGk end) end
+  end
+  S.pinRoleDive, S.pinRoleGk = nil, nil
+  local match = M.get("match")
+  if type(match) == "table" and S.pinMatch then
+    for fnName, orig in pairs(S.pinMatch) do
+      pcall(function() match[fnName] = orig end)
+    end
+  end
+  S.pinMatch = nil
+  local c = S.pinAttrChar
+  if c and c.Parent then pcall(function() c:SetAttribute("ActiveGoalkeeper", S.pinAttrPrev == true) end) end
+  S.pinAttrChar, S.pinAttrPrev = nil, nil
+  S.pinActive, S.pinChar = false, nil
 end
 
 AI.diveInputMake = function()
@@ -502,10 +529,11 @@ AI.triggerDive = function(character, dir, now)
   local role = M.get("gkRole")
   if type(role) ~= "table" or type(role.HandleInputBegan) ~= "function" then S.diveNote = "no gkRole"; return false end
   AI.patchDiveTimings()
-  if S.rolePinnedFor ~= character or not S.rolePinnedAt or now - S.rolePinnedAt > 2 then
+  if not S.pinActive or S.pinChar ~= character then
+    pcall(AI.unpinKeeper)
     AI.pinKeeper(character)
-    S.rolePinnedFor = character
-    S.rolePinnedAt = now
+    S.pinActive = true
+    S.pinChar = character
   end
   local input = AI.diveInputMake()
   if not input then S.diveNote = "no Dive input"; return false end
@@ -606,7 +634,7 @@ AI.diveTick = function()
   if (S.diveStart or -99) < 0 then return end
   local now = os.clock()
   local t = now - S.diveStart
-  if t > 1.6 then S.diveStart = -99 return end
+  if t > 1.6 then S.diveStart = -99; pcall(AI.unpinKeeper); return end
   local character = player.Character
   if not character then S.diveStart = -99 return end
   if S.diveStage < 1 and t >= 0.06 then
@@ -648,6 +676,7 @@ AI.diveTick = function()
   if S.diveStage < 4 and t >= TUNE.Dive.rearmAt then
     S.diveStage = 4
     AI.freeControl(character)
+    pcall(AI.unpinKeeper)
     S.diveStart = -99
   end
 end
@@ -672,22 +701,14 @@ AI.ballJump = function(ctx)
 end
 
 AI.evadeRespond = function(character, root, now)
-  local hum = character and character:FindFirstChildOfClass("Humanoid")
   local kind = S.evadeKind or "slide"
   if S.evadeDir and S.evadeDir.Magnitude > 0.1 then
     W.setMove(character, S.evadeDir.Unit)
   end
   if kind == "slide" then
-    local jumped = false
-    if cfg.jump and hum and hum.FloorMaterial ~= Enum.Material.Air and now - (S.lastEvadeJump or -10) >= 0.5 then
-      S.lastEvadeJump = now
-      S.carryJumpAt = now
-      AI.contestJump(hum, true, TUNE.CarryJump.hold)
-      jumped = true
-    end
-    if not jumped then K.fireDodge() end
+    if not K.fireDodge() then AI.tryChainDive(character, now, S.evadeDir) end
     S.lastDodge = now
-    DBG.note = "Evade: " .. (jumped and "JUMP+SIDE" or "DODGE")
+    DBG.note = "Evade: SIDE DODGE"
   else
     if not K.fireDodge() then AI.tryChainDive(character, now, S.evadeDir) end
     S.lastDodge = now
@@ -787,7 +808,7 @@ W.isKeeper = function(actor)
   local match = M.cache.match
   if match then
     for _, fnName in ipairs({ "IsGoalkeeperCharacter", "IsGoalkeeper", "IsGoalkeeperPlayer" }) do
-      local fn = (W.keeperOrig and W.keeperOrig[fnName]) or match[fnName]
+      local fn = (S.pinMatch and S.pinMatch[fnName]) or (W.keeperOrig and W.keeperOrig[fnName]) or match[fnName]
       if type(fn) == "function" then
         local ok, res = pcall(fn, actor.Character or actor)
         if ok then
@@ -1178,40 +1199,32 @@ W.keeperTarget = function(character, root, ball, owner, ballVel, ownPos, snap, g
   axis = axis and axis.Magnitude > 1 and axis.Unit or Vector3.new(0, 0, 1)
   local lateral = Vector3.new(-axis.Z, 0, axis.X)
   local myDist = W.flat(ballPos - root.Position).Magnitude
+  local ballLat = toBall:Dot(lateral)
   local nearestOpponentToBall = math.huge
   for _, item in ipairs(snap.opponents) do
     nearestOpponentToBall = math.min(nearestOpponentToBall, W.flat(item.pos - ballPos).Magnitude)
   end
-  local canRush = cfg.gkRush and ballDist <= TUNE.GK.rushRange and (owner == player.UserId or nearestOpponentToBall >= myDist - 1.0)
+  local canRush = cfg.gkRush and ballDist <= TUNE.GK.rushRange and (owner == player.UserId or owner == nil or nearestOpponentToBall >= myDist - 1.0)
   if canRush then
     return Vector3.new(ballPos.X, root.Position.Y, ballPos.Z), "KEEPER: RUSH"
   end
   local goalWidth = TUNE.GK.goalHalf * 2
   local bv = ballVel and W.flat(ballVel) or Vector3.zero
   local approach = bv:Dot(axis)
-  if approach < -4 and owner == nil then
+  if approach < -4 then
     local timeToLine = (ownPos - ballPos):Dot(axis) / approach
-    if timeToLine > 0 and timeToLine < 1.8 then
+    if timeToLine > 0 and timeToLine < 2.2 then
       local crossing = ballPos + Vector3.new(bv.X * timeToLine, 0, bv.Z * timeToLine)
       local lateralOffset = (crossing - ownPos):Dot(lateral)
-      lateralOffset = math.clamp(lateralOffset, -goalWidth * 0.85, goalWidth * 0.85)
-      local spot = ownPos + axis * 1.5 + lateral * lateralOffset
+      lateralOffset = math.clamp(lateralOffset, -goalWidth * 0.9, goalWidth * 0.9)
+      local spot = ownPos + axis * TUNE.GK.lineOffset + lateral * lateralOffset
       return Vector3.new(spot.X, root.Position.Y, spot.Z), "KEEPER: TRACK"
     end
   end
-  if ballDist > 0.5 then
-    local ballLateral = toBall:Dot(lateral)
-    local ballDir = toBall:Dot(axis) >= 0 and toBall.Unit or axis
-    if math.abs(ballLateral) > TUNE.GK.goalHalf then
-      local post = math.clamp(ballLateral, -TUNE.GK.goalHalf, TUNE.GK.goalHalf)
-      local linePoint = ownPos + axis * TUNE.GK.lineOffset + lateral * (post * 0.8)
-      return Vector3.new(linePoint.X, root.Position.Y, linePoint.Z), "KEEPER: NEAR POST"
-    end
-    local outDist = math.clamp(ballDist * TUNE.GK.outFrac, 2.5, TUNE.GK.maxOffset)
-    local guard = ownPos + ballDir * outDist
-    return Vector3.new(guard.X, root.Position.Y, guard.Z), "KEEPER"
-  end
-  return nil, "KEEPER"
+  local shade = math.clamp(ballLat * 0.55, -TUNE.GK.goalHalf * 0.7, TUNE.GK.goalHalf * 0.7)
+  local outDist = math.clamp(ballDist * TUNE.GK.outFrac, 1.2, TUNE.GK.maxOffset)
+  local guard = ownPos + axis * outDist + lateral * shade
+  return Vector3.new(guard.X, root.Position.Y, guard.Z), "KEEPER"
 end
 
 W.goalSideEscape = function(character, root, goal, goalSize)
@@ -1964,6 +1977,26 @@ AI.autoDribble = function(ctx, nearest)
     local ok, active = pcall(dodge.IsDribbling)
     if ok and active then return end
   end
+  local myVel = ctx.root.AssemblyLinearVelocity
+  local threatened = false
+  for _, item in ipairs(ctx.snap.opponents) do
+    if not item.keeper then
+      local offset = W.flat(item.pos - ctx.root.Position)
+      local d = offset.Magnitude
+      if d <= TUNE.Dribble.touchRange then
+        threatened = true
+        break
+      end
+      if d <= TUNE.Dribble.range and d > 0.1 then
+        local approachSpeed = W.flat(myVel - item.flatVel):Dot(offset) / d
+        if approachSpeed >= TUNE.Dribble.closing then
+          threatened = true
+          break
+        end
+      end
+    end
+  end
+  if not threatened then return end
   local dir = SHOT.chooseFlickDirection(ctx.character, ctx.root, ctx.goal, ctx.snap, W.ownKeeperRoot(ctx.character), W.ownGoalPoint(ctx.character))
   if dir then W.setMove(ctx.character, dir) end
   if cfg.dryRun then
@@ -1974,6 +2007,7 @@ AI.autoDribble = function(ctx, nearest)
   if AI.fireDribbleAction() then
     SHOT.nextDribble = now
     K.lastDodge = now
+    DBG.note = "Dribble"
   end
 end
 
@@ -2049,42 +2083,69 @@ AI.keeperDive = function(ctx)
   if now < S.nextSave then return false end
   local own = ctx.ownGoal
   if not own then return false end
+  local root = ctx.root
   local axis = W.flat(ctx.goal - own)
   if axis.Magnitude < 1 then return false end
   axis = axis.Unit
   local lateral = Vector3.new(-axis.Z, 0, axis.X)
   local ballPos = ctx.ball
   local ballVel = ctx.ballVel
-  local velocity = ballVel and W.flat(ballVel) or Vector3.zero
-  local approach = velocity:Dot(axis)
-  if approach >= -6 or velocity.Magnitude < 12 then return false end
-  local eta = W.flat(own - ballPos):Dot(axis) / approach
-  if not (eta > 0 and eta <= TUNE.GK.saveEta) then return false end
-  local gap = W.flat(ballPos - ctx.root.Position).Magnitude
+  if not ballPos or not ballVel then return false end
+  local velocity = W.flat(ballVel)
+  local approach = ballVel:Dot(axis)
+  if approach >= -5 or velocity.Magnitude < 8 then return false end
+  local gap = W.flat(ballPos - root.Position).Magnitude
   if gap > TUNE.GK.saveRange then return false end
-  local crossing = ballPos + velocity * eta
-  local crossLat = W.flat(crossing - own):Dot(lateral)
-  if math.abs(crossLat) > TUNE.GK.goalHalf + 5 then return false end
-  local crossY = ballPos.Y + (ballVel and ballVel.Y or 0) * eta - 0.5 * TUNE.Gravity * eta * eta
-  if crossY - ctx.root.Position.Y > 9 then return false end
-  local side = W.flat(crossing - ctx.root.Position)
-  local distToCross = side.Magnitude
-  local dir = distToCross > 0.1 and side.Unit or axis
-  if distToCross < 1.5 and eta > 0.35 then
-    W.setMove(ctx.character, dir)
+  local myDepth = (root.Position - ballPos):Dot(axis)
+  local etaMe = myDepth / approach
+  if not (etaMe > -0.05 and etaMe <= TUNE.GK.saveEta) then return false end
+  if etaMe < 0.02 then etaMe = 0.02 end
+  local pred = ballPos + ballVel * etaMe
+  local etaLine = (own - ballPos):Dot(axis) / approach
+  local linePred = ballPos + ballVel * math.max(etaLine, etaMe)
+  local lineLat = W.flat(linePred - own):Dot(lateral)
+  if math.abs(lineLat) > TUNE.GK.goalHalf + 7 then return false end
+  local myLat = W.flat(root.Position - own):Dot(lateral)
+  local deltaLat = lineLat - myLat
+  local horiz = W.flat(pred - root.Position)
+  local high = pred.Y - root.Position.Y
+  if high > TUNE.GK.saveHeight then return false end
+  local sideSign = 1
+  if math.abs(deltaLat) > 0.4 then
+    sideSign = deltaLat >= 0 and 1 or -1
+  elseif horiz.Magnitude > 0.1 then
+    sideSign = horiz:Dot(lateral) >= 0 and 1 or -1
+  end
+  local dir = (lateral * sideSign + axis * 0.12)
+  if dir.Magnitude < 0.01 then dir = lateral * sideSign end
+  dir = dir.Unit
+  S.diveDir = dir
+  if high > 4.2 and horiz.Magnitude < 3.2 then
+    if ctx.humanoid and ctx.humanoid.FloorMaterial ~= Enum.Material.Air and now - (S.lastAutoJump or -10) > 0.4 then
+      S.lastAutoJump = now
+      if not cfg.dryRun then AI.contestJump(ctx.humanoid, true, 0.18) end
+      S.nextSave = now + 0.25
+      DBG.note = "GK jump save eta " .. string.format("%.2f", etaMe)
+      return true
+    end
+    return false
+  end
+  if horiz.Magnitude < TUNE.GK.bodyReach and high < 4.2 then
+    local stepDir = W.flat(pred - root.Position)
+    if stepDir.Magnitude > 0.2 then W.setMove(ctx.character, stepDir.Unit) else W.setMove(ctx.character, dir) end
     return false
   end
   if cfg.dryRun then
     S.nextSave = now + TUNE.Dive.cooldown
     S.diveUntil = now + 0.45
-    DBG.note = "GK save dive (dry) eta " .. string.format("%.2f", eta)
+    DBG.note = "GK save dive (dry) eta " .. string.format("%.2f", etaMe)
     return true
   end
   W.setMove(ctx.character, dir)
   S.nextSave = now + TUNE.Dive.cooldown
   if AI.tryChainDive(ctx.character, now, dir) then
     S.diveUntil = now + 0.45
-    DBG.note = "GK save dive eta " .. string.format("%.2f", eta)
+    DBG.note = "GK save dive eta " .. string.format("%.2f", etaMe) .. " lat " .. string.format("%.1f", deltaLat)
     return true
   end
   K.release("tackle")
@@ -2092,7 +2153,7 @@ AI.keeperDive = function(ctx)
   if K.tap("dive", key, 0.08) then
     S.nextSave = now + TUNE.Dive.cooldown
     S.diveUntil = now + 0.45
-    DBG.note = "GK save (key) eta " .. string.format("%.2f", eta)
+    DBG.note = "GK save (key) eta " .. string.format("%.2f", etaMe)
     return true
   end
   return false
@@ -2109,6 +2170,31 @@ AI.keeper = function(ctx)
   if AI.keeperDive(ctx) then
     UI.status("Auto: GK DIVE")
     return
+  end
+  if cfg.gkRush then
+    local nearestItem, nearestDist = nil, math.huge
+    for _, item in ipairs(ctx.snap.opponents) do
+      if not item.keeper then
+        local d = W.flat(item.pos - root.Position).Magnitude
+        if d < nearestDist then nearestItem, nearestDist = item, d end
+      end
+    end
+    if nearestItem and nearestDist <= TUNE.GK.pounceRange and now >= (S.nextKeeperJump or 0) then
+      local towards = W.flat(nearestItem.pos - root.Position)
+      if towards.Magnitude > 0.1 then W.setMove(character, towards.Unit) end
+      local hum = ctx.humanoid
+      if hum and hum.FloorMaterial ~= Enum.Material.Air then
+        S.nextKeeperJump = now + TUNE.GK.pounceCooldown
+        if cfg.dryRun then
+          DBG.note = "GK pounce (dry)"
+        else
+          AI.contestJump(hum, true, TUNE.GK.pounceHold)
+          DBG.note = "GK pounce jump"
+        end
+        UI.status("Auto: GK POUNCE")
+        return
+      end
+    end
   end
   local target, mode = W.keeperTarget(character, root, ctx.ball, ctx.owner, ctx.ballVel, ctx.ownGoal, ctx.snap, ctx.goal)
   if target then
@@ -2795,8 +2881,13 @@ AI.myFacing = function(root)
 end
 
 AI.spinRestore = function()
-  if S.spinJoint then pcall(function() S.spinJoint.C1 = S.spinOrig end) end
-  S.spinJoint, S.spinOrig = nil, nil
+  if S.spinJoints then
+    for _, rec in ipairs(S.spinJoints) do
+      if rec.joint and rec.joint.Parent then pcall(function() rec.joint.C1 = rec.orig end) end
+    end
+  end
+  if S.spinJoint and S.spinOrig then pcall(function() S.spinJoint.C1 = S.spinOrig end) end
+  S.spinJoints, S.spinJoint, S.spinOrig = nil, nil, nil
 end
 
 AI.spinUpdate = function()
@@ -2817,26 +2908,34 @@ AI.spinUpdate = function()
     S.spinLast = now
     return
   end
+  if S.spinChar ~= character then
+    AI.spinRestore()
+    S.spinChar = character
+  end
   local dt = math.clamp(now - (S.spinLast or now), 0, 0.1)
   S.spinLast = now
   S.spinAngle = ((S.spinAngle or 0) + dt * TUNE.Spin.speed) % (math.pi * 2)
   if not S.spinFacing or S.spinFacing.Magnitude < 0.1 then S.spinFacing = W.flat(root.CFrame.LookVector) end
-  local joint = S.spinJoint
-  if joint and joint.Parent ~= character then AI.spinRestore(); joint = nil end
-  if not joint then
+  if not S.spinJoints then
+    local list = {}
     for _, d in ipairs(character:GetDescendants()) do
-      if d:IsA("Motor6D") and (d.Name == "Root" or d.Part0 == root) then joint = d; break end
+      if d:IsA("Motor6D") and (d.Part0 == root or d.Name == "Root" or d.Name == "Waist") then
+        list[#list + 1] = { joint = d, orig = d.C1 }
+      end
     end
-    if joint then
-      S.spinJoint = joint
-      S.spinOrig = joint.C1
+    S.spinJoints = list
+    S.spinJoint = list[1] and list[1].joint or nil
+    S.spinOrig = list[1] and list[1].orig or nil
+  end
+  local rotated = false
+  for _, rec in ipairs(S.spinJoints or {}) do
+    local j = rec.joint
+    if j.Parent and j.Part0 then
+      local ok = pcall(function() j.C1 = rec.orig * CFrame.Angles(0, S.spinAngle, 0) end)
+      if ok then rotated = true end
     end
   end
-  if joint and S.spinOrig then
-    local ok = pcall(function() joint.C1 = S.spinOrig * CFrame.Angles(0, S.spinAngle, 0) end)
-    if ok then return end
-    S.spinJoint, S.spinOrig = nil, nil
-  end
+  if rotated then return end
   pcall(function() root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, S.spinAngle, 0) end)
 end
 
@@ -2882,6 +2981,7 @@ AI.pause = function()
   SHOT.token += 1
   SHOT.finish()
   K.releaseAll()
+  pcall(AI.unpinKeeper)
   W.stopMove()
   M.setStamina(false)
   if S.ballistic then S.ballistic.on = false end
@@ -2896,6 +2996,7 @@ AI.stop = function()
   SHOT.token += 1
   SHOT.finish()
   K.releaseAll()
+  pcall(AI.unpinKeeper)
   if K.diveInput and type(M.cache.gkRole) == "table" and type(M.cache.gkRole.HandleInputEnded) == "function" then pcall(M.cache.gkRole.HandleInputEnded, K.diveInput, false) end
   K.diveInput = nil
   if (S.diveStart or -99) > 0 then pcall(AI.freeControl, player.Character) end
