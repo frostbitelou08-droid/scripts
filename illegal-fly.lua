@@ -1,5 +1,17 @@
 --[[
-    Illegal Soccer - Fly v25  (Roblox / Delta executor, MuMu Player)
+    Illegal Soccer - Fly v26  (Roblox / Delta executor, MuMu Player)
+
+    v26 (after the v25 test - "moves clean on my screen, goes up, but my main still can't see it"):
+      * WHY THE MAIN SAW NOTHING: v22-v25 ANCHORED the character parts to stop physics
+        pulling the root down. Roblox never replicate an Anchored part's CFrame from the
+        client, so while anchored the only way the server/other players could know our
+        spot was the patched MovementUpdate packet - and that alone did not move us.
+        v15-v20 stayed UNANCHORED and the main DID see the alt move: that is client-owned
+        physics replication. So v26 stop anchoring and let physics replication carry it.
+      * New PHYS button (default ON = unanchored / replicated). OFF brings the anchor back
+        (the v25 look: clean local motion, invisible to others). Toggle without reloading.
+      * CFrame (whole rig) + velocity are re-asserted in every frame phase so gravity
+        (150) cannot drop the free-flying rig between frames; controller stays suspended.
 
     v25 (after the v24 scan - "main can't see it in the air; no pull-back while floating,
         but flying around teleports me back"):
@@ -364,7 +376,7 @@ local S = {
   gentle = false, rec = { on = false, rows = {}, untilAt = 0, t0 = 0 }, dec = nil, decStr = nil, recBtn = nil, recMsg = nil,
   codecOk = 0, codecBad = 0, codecErr = 0,
   netPos = nil, netLast = 0, netMax = 30, netReverts = 0, netResync = 0, netSent = 0, netVY = 0, airFlag = false, airBtn = nil,
-  pktMode = "POS", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
+  phys = true, physBtn = nil, pktMode = "POS", netDirX = 0, netDirZ = 0, lastRootPos = nil, tpCount = 0,
   patchSt = nil, standOff = nil, floorTick = 0, camOff = nil,
   lastBuf = nil, lastPktAt = 0, selfSent = 0, selfSeq = 0, selfRemote = nil, selfAt = 0, inSelf = false, selfErr = nil,
   suspAt = 0, resumeAt = 0, gState = nil, airBytes = nil, airMask = nil, gHits = 0, airHits = 0, suspBtn = nil,
@@ -396,7 +408,7 @@ local function loadCfg()
       if type(t) ~= "string" then return end
       -- v24: old saved toggles (LOOK:ON / AUTO BALL:OFF) and a crushed stream speed are
       -- reset once on the first v24 load; after that the file carry "v":24 and work as usual.
-      if not t:find('"v"%s*:%s*2[45]') then S.look = false; S.auto = true; S.netMax = 30 end
+      if not t:find('"v"%s*:%s*2[456]') then S.look = false; S.auto = true; S.netMax = 30 end
       local sp = t:match('"speed"%s*:%s*([%d%.]+)')
       if sp then S.speed = math.clamp(tonumber(sp) or 70, 10, 400) end
       local sm = t:match('"smooth"%s*:%s*([%d%.]+)')
@@ -410,6 +422,7 @@ local function loadCfg()
       -- v23: POS is the packet the server accepted - a saved AUTO/FULL from v21/v22 is
       -- ignored so the next load is always the proven packet (the PKT button still cycle).
       S.pktMode = "POS"
+      if t:find('"phys"%s*:%s*false') then S.phys = false else S.phys = true end
       local md = t:match('"mode"%s*:%s*"(%u+)"')
       if md then
         for _, m in ipairs(MODES) do if m == md then S.mode = md end end
@@ -421,10 +434,10 @@ end
 local function saveCfg()
   pcall(function()
     if type(writefile) == "function" then
-      writefile(CFG_FILE, string.format('{"v":25,"speed":%d,"smooth":%d,"look":%s,"auto":%s,"mode":"%s","netMax":%d,"airFlag":%s,"pkt":"%s"}',
+      writefile(CFG_FILE, string.format('{"v":26,"speed":%d,"smooth":%d,"look":%s,"auto":%s,"mode":"%s","netMax":%d,"airFlag":%s,"pkt":"%s","phys":%s}',
         math.floor(S.speed + 0.5), math.floor(S.smooth + 0.5),
         S.look and "true" or "false", S.auto and "true" or "false", S.mode,
-        math.floor((S.netMax or 45) + 0.5), S.airFlag and "true" or "false", S.pktMode or "POS"))
+        math.floor((S.netMax or 45) + 0.5), S.airFlag and "true" or "false", S.pktMode or "POS", S.phys and "true" or "false"))
     end
   end)
 end
@@ -798,7 +811,7 @@ local function initRig(root, hum)
     S.susp = applySusp(root, true)
   end
   S.suspAt = os.clock()
-  S.anchorFly = (S.mode ~= "VEL" and S.mode ~= "CTRL3D")
+  S.anchorFly = (S.mode ~= "VEL" and S.mode ~= "CTRL3D") and (S.phys == false)
 end
 
 local function pushUi(now)
@@ -821,9 +834,9 @@ local function pushUi(now)
   end
   if S.diag then
     if S.on and S.root then
-      S.diag.Text = string.format("v25 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d anch %s %s ry %.1f ny %.1f pull %d lost %d",
+      S.diag.Text = string.format("v26 %s w %d fight %d gap %.1f net %.0f corr %d tp %d pat %d %s %s ry %.1f ny %.1f pull %d lost %d",
         S.effective, S.writes, S.netReverts, S.maxGap or 0, S.netMax or 20, S.srvCorr, S.tpCount or 0, S.bufPatched,
-        (S.anchorFly and root.Anchored) and "yes" or "no", S.pktMode or "POS", root.Position.Y, (S.netPos and S.netPos.Y or 0), S.pulls or 0, S.anchLost or 0)
+        S.phys and "PHYS" or ((S.anchorFly and root.Anchored) and "ANCH" or "free"), S.pktMode or "POS", root.Position.Y, (S.netPos and S.netPos.Y or 0), S.pulls or 0, S.anchLost or 0)
     else
       S.diag.Text = "off - press F or FLY"
     end
@@ -1007,7 +1020,7 @@ local function step(dt)
   S.effective = mode
   -- v22: anchor the root while we drive it locally (CFRAME/SMALL) so neither physics
   -- nor the game's controller can put it back on the floor.
-  S.anchorFly = (mode == "CFRAME" or mode == "SMALL")
+  S.anchorFly = (mode == "CFRAME" or mode == "SMALL") and (S.phys == false)
 
   -- ---------- the game's own controller ----------
   if mode == "CTRL3D" then
@@ -2308,11 +2321,11 @@ local function doScan()
     for i = 1, 6 do maskTxt = maskTxt .. (S.airMask[i] and "1" or "0") end
   end
   add("v18 STATE: groundY=" .. tostring(S.groundY) .. " ball=" .. (S.ballDist and string.format("%.0f", S.ballDist) or "nil") .. " gHits=" .. tostring(S.gHits or 0) .. " airHits=" .. tostring(S.airHits or 0) .. " g=" .. (S.gState and table.concat(S.gState, ",") or "nil") .. " air=" .. (S.airBytes and table.concat(S.airBytes, ",") or "nil") .. " mask=" .. maskTxt)
-    add("PATCHST v25: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
+    add("PATCHST v26: mode=" .. tostring(S.pktMode) .. " airFlag=" .. tostring(S.airFlag) .. " netVY=" .. string.format("%.1f", S.netVY or 0) .. " dir=" .. string.format("%.2f,%.2f", S.netDirX or 0, S.netDirZ or 0) .. " bytes 9-14 [" .. tostring(S.patchSt or "nil") .. "] camOff=" .. tostring(S.camOff) .. " standOff=" .. tostring(S.standOff) .. " floorY=" .. tostring(S.floorYAt(root)))
     add("BUF len=" .. tostring(S.bufLen) .. " seen=" .. tostring(S.bufSeen) .. " offs=" .. (S.bufOffs and (table.concat(S.bufOffs, ",") .. (S.bufWide and " (f64)" or " (f32)")) or "-") .. " patchedPkts=" .. tostring(S.bufPatched) .. " lastDone=" .. tostring(S.bufLast) .. " err=" .. tostring(S.bufErr or "none"))
     if S.bufHex then add("  bufHex: " .. S.bufHex) end
     add("CODEC v9 fixed: i16 x@2 u16 y@4 i16 z@6 scale=32 | live ok=" .. tostring(S.codecOk) .. " bad=" .. tostring(S.codecBad) .. " err=" .. string.format("%.3f", S.codecErr or 0) .. " | patched=" .. tostring(S.bufPatched) .. " rec=" .. tostring(S.rec.on) .. " rows=" .. tostring(#S.rec.rows))
-    add("STREAM v25: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0) .. " anch=" .. tostring(root and root.Anchored) .. "/" .. tostring(S.anchorFly) .. " pulls=" .. tostring(S.pulls or 0) .. " lastPull=" .. tostring(S.lastPull) .. " anchLost=" .. tostring(S.anchLost or 0) .. " anchHeld=" .. tostring(S.anchHeld or 0) .. " anchSet=" .. tostring(S.anchSet or 0))
+    add("STREAM v26: netMax=" .. string.format("%.0f", S.netMax or 0) .. " netPos=" .. tostring(S.netPos) .. " target=" .. tostring(S.pos) .. " rootFights=" .. tostring(S.netReverts) .. " maxGap=" .. string.format("%.1f", S.maxGap or 0) .. " srvApplied=" .. tostring(S.srvApplied or 0) .. " srvLag=" .. string.format("%.1f", S.srvLag or 0) .. " sent=" .. tostring(S.netSent) .. " tp=" .. tostring(S.tpCount or 0) .. " teach=" .. tostring(S.teach) .. " airTried=" .. tostring(S.airTried) .. " adaptCut=" .. tostring(S.adaptCut or 0) .. " anch=" .. tostring(root and root.Anchored) .. "/" .. tostring(S.anchorFly) .. " pulls=" .. tostring(S.pulls or 0) .. " lastPull=" .. tostring(S.lastPull) .. " anchLost=" .. tostring(S.anchLost or 0) .. " anchHeld=" .. tostring(S.anchHeld or 0) .. " anchSet=" .. tostring(S.anchSet or 0))
     add("SERVER view: corr=" .. tostring(S.srvCorr) .. " snapMe=" .. tostring(S.srvSnap) .. " echoMe=" .. tostring(S.srvEcho) .. " lastSrvPos=" .. tostring(S.srvPos) .. " delta=" .. string.format("%.2f", (S.srvPos and S.netPos) and (S.srvPos - S.netPos).Magnitude or 0))
     for i = 1, #S.srvLines do add("  " .. S.srvLines[i]) end
     for i = 1, #S.samples do
@@ -2484,7 +2497,7 @@ local function buildUi()
   f.BackgroundTransparency = 0.08
   f.BorderSizePixel = 0
   f.Position = UDim2.new(0, 8, 0, 400)
-  f.Size = UDim2.new(0, 236, 0, 496)
+  f.Size = UDim2.new(0, 236, 0, 534)
   f.Active = true
   f.Parent = g
   local fc = Instance.new("UICorner")
@@ -2496,7 +2509,7 @@ local function buildUi()
   title.TextColor3 = COL_TXT
   title.Font = Enum.Font.GothamBlack
   title.TextSize = 14
-  title.Text = "ILLEGAL FLY  v25"
+  title.Text = "ILLEGAL FLY  v26"
   title.Position = UDim2.new(0, 10, 0, 6)
   title.Size = UDim2.new(0, 216, 0, 20)
   title.TextXAlignment = Enum.TextXAlignment.Left
@@ -2690,6 +2703,18 @@ local function buildUi()
   end)
   S.airBtn = pktBtn
 
+  local physBtn = mkBtn(f, "PHYS: ON  (unanchored, others see it)", 8, 452, 220, 30, 10)
+  physBtn.MouseButton1Click:Connect(function()
+    S.phys = not S.phys
+    saveCfg()
+    if S.on then
+      local r2, h2 = getRig()
+      if r2 then initRig(r2, h2) end
+    end
+    if refreshUi then refreshUi() end
+  end)
+  S.physBtn = physBtn
+
   local recBtn = mkBtn(f, "REC 5s (walk, FLY off)", 8, 348, 150, 30, 11)
   recBtn.MouseButton1Click:Connect(function()
     if S.rec.on then pcall(finishRec) else pcall(startRec) end
@@ -2709,8 +2734,8 @@ local function buildUi()
   diag.Font = Enum.Font.Gotham
   diag.TextSize = 10
   diag.Text = "off - press F or FLY"
-  diag.Position = UDim2.new(0, 8, 0, 452)
-  diag.Size = UDim2.new(0, 222, 0, 40)
+  diag.Position = UDim2.new(0, 8, 0, 486)
+  diag.Size = UDim2.new(0, 222, 0, 44)
   diag.TextWrapped = true
   diag.TextXAlignment = Enum.TextXAlignment.Left
   diag.Parent = f
@@ -2743,6 +2768,10 @@ local function buildUi()
     if S.modeBtn then
       S.modeBtn.Text = "MODE: " .. S.mode .. (S.autoSwitched and " (->CTRL)" or "")
       S.modeBtn.BackgroundColor3 = (S.mode == "CTRL3D" or S.autoSwitched) and COL_WARN or COL_OFF
+    end
+    if S.physBtn then
+      S.physBtn.Text = S.phys and "PHYS: ON  (unanchored, others see it)" or "PHYS: OFF  (anchored, local only)"
+      S.physBtn.BackgroundColor3 = S.phys and COL_ON or COL_OFF
     end
     if S.airBtn then
       if S.pktMode == "VERT" then S.airBtn.Text = "PKT: VERT  (pos + vertical speed byte)"
