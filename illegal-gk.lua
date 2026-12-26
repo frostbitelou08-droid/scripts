@@ -1,5 +1,14 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v4
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v6
+--  v6: SCAN now find out WHY the server reject the keeper dive/punch:
+--  - full untruncated dump of the Tackle ActionCommand both ways
+--  - hooks the game's GoalkeeperRole module (HandleExecuteRejected, Dive,
+--    OnRoleChanged, UpdateControlState, IsGoalkeeper...) and logs the calls
+--  - probes the keeper API with your character (IsGoalkeeper, validation
+--    distance range, home position, dive/catch state)
+--  - dumps every goalkeeper module Constants table
+--  - panel status line shows the server's verdict (ACCEPTED / REJECTED)
+--  v4 header kept below:
 --  Holds the game's keeper flag on YOUR character anywhere on the field
 --  (ActiveGoalkeeper attribute + any keeper-ish attribute the game uses).
 --  Never walks you. Buttons: GK ANYWHERE ON/OFF | SCAN | UNLOAD [H]  (key G)
@@ -12,7 +21,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "5"
+local VERSION = "6"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -36,6 +45,8 @@ local S = {
   outLog = {}, inLog = {},
   inHook = false, hookErr = "none", hookOk = false,
   outN = 0, inN = 0,
+  tackLog = {}, roleLog = {}, verdict = "-",
+  roleMod = nil, roleTried = 0, roleHookNote = "-",
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -188,6 +199,37 @@ local function descArgs(...)
   return table.concat(parts, " | ")
 end
 
+-- deep, untruncated dump (for the keeper ActionCommand traffic)
+local function deepVal(v, depth, seen)
+  depth = depth or 0
+  local okT, t = pcall(typeof, v)
+  if not okT then t = type(v) end
+  if t == "table" then
+    if depth >= 4 then return "{...}" end
+    seen = seen or {}
+    if seen[v] then return "{cycle}" end
+    seen[v] = true
+    local parts, n = {}, 0
+    for k, val in pairs(v) do
+      n += 1
+      if n > 34 then parts[#parts + 1] = "...more"; break end
+      parts[#parts + 1] = tostring(k) .. "=" .. deepVal(val, depth + 1, seen)
+    end
+    seen[v] = nil
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  if t == "string" then return "\"" .. tostring(v) .. "\"" end
+  if t == "function" then return "fn" end
+  return t .. ":" .. tostring(v)
+end
+
+local function descDeep(...)
+  local packed = table.pack(...)
+  local parts = {}
+  for i = 1, math.min(packed.n, 6) do parts[i] = deepVal(packed[i], 0, nil) end
+  return table.concat(parts, " | ")
+end
+
 local function pushRing(ring, line)
   ring[#ring + 1] = line
   if #ring > RING then table.remove(ring, 1) end
@@ -196,10 +238,15 @@ end
 -- record outgoing remote calls (skip movement chatter)
 local function recordFire(selfObj, ...)
   local okN, nm = pcall(function() return selfObj.Name end)
-  if not okN or type(nm) ~= "string" or SKIP[nm] then return end
+  if not okN or type(nm) ~= "string" or SKIP[nm] or nm == "Ping" then return end
   S.outN += 1
   local okA, args = pcall(descArgs, ...)
   pushRing(S.outLog, nm .. "(" .. (okA and args or "?") .. ")")
+  local okD, d = pcall(descDeep, ...)
+  local txt = okD and d or "?"
+  if nm == "Tackle" or txt:find("ActionCommand", 1, true) or string.lower(txt):find("keeper", 1, true) or string.lower(txt):find("dive", 1, true) then
+    pushRing(S.tackLog, "OUT " .. nm .. " " .. string.gsub(txt, "\n", " "))
+  end
 end
 
 -- record incoming remote events (skip movement chatter)
@@ -207,7 +254,17 @@ local function recordIncoming(nm, ...)
   if SKIP[nm] then return end
   S.inN += 1
   local okA, args = pcall(descArgs, ...)
-  pushRing(S.inLog, nm .. "(" .. (okA and args or "?") .. ")")
+  if nm ~= "Ping" then pushRing(S.inLog, nm .. "(" .. (okA and args or "?") .. ")") end
+  if nm == "Tackle" then
+    local okD, d = pcall(descDeep, ...)
+    local txt = okD and d or "?"
+    txt = string.gsub(txt, "\n", " ")
+    pushRing(S.tackLog, "IN " .. nm .. " " .. txt)
+    local ph = string.match(txt, "Phase=[^,}]*") or ""
+    local rn = string.match(txt, "Reason=[^,}]*") or ""
+    if ph ~= "" then S.verdict = string.gsub(ph, "string:", "") end
+    if rn ~= "" then S.verdict = S.verdict .. " " .. string.gsub(rn, "string:", "") end
+  end
 end
 
 -- write true to every keeper-ish boolean attribute on the character
@@ -375,6 +432,124 @@ local function scanMatchDeep()
   return out
 end
 
+local ROLE_PATH = "Client.Gameplay.Player.GoalkeeperRole"
+local ROLE_FNS = {
+  "HandleExecuteRejected", "OnRoleChanged", "Dive", "HandleDiveCatch", "HandleGoalkeeperImpact",
+  "HandleForcedClear", "OnDivePerformed", "Init", "UpdatePossession", "UpdateControlState",
+}
+local ROLE_WATCH = { "IsGoalkeeper", "IsForcedClearActive", "IsDiveControl" }
+
+local function installRoleHook()
+  local now = os.clock()
+  if S.roleMod then return end
+  if now < S.roleTried + 1 then return end
+  S.roleTried = now
+  local mod = requirePath(ROLE_PATH)
+  if not mod or type(mod) ~= "table" then S.roleHookNote = "no module"; return end
+  S.roleMod = mod
+  S.roleWatch = S.roleWatch or {}
+  local n = 0
+  for _, name in ipairs(ROLE_FNS) do
+    local orig = mod[name]
+    if type(orig) == "function" then
+      local okW = pcall(function()
+        mod[name] = function(...)
+          local okD, d = pcall(descDeep, ...)
+          local res = table.pack(pcall(orig, ...))
+          if name ~= "UpdateControlState" then
+            pushRing(S.roleLog, name .. "(" .. (okD and d or "?") .. ") -> " .. (res[1] and tostring(res[2]) or ("ERR " .. tostring(res[2]))))
+          end
+          if res[1] then return table.unpack(res, 2, res.n) end
+          error(res[2], 0)
+        end
+      end)
+      if okW then n += 1 end
+    end
+  end
+  for _, name in ipairs(ROLE_WATCH) do
+    local orig = mod[name]
+    if type(orig) == "function" then
+      local okW = pcall(function()
+        mod[name] = function(...)
+          local res = table.pack(pcall(orig, ...))
+          local v = res[1] and tostring(res[2]) or ("ERR " .. tostring(res[2]))
+          if S.roleWatch[name] ~= v then
+            S.roleWatch[name] = v
+            local okD, d = pcall(descDeep, ...)
+            pushRing(S.roleLog, name .. "(" .. (okD and d or "?") .. ") -> " .. v .. " (changed)")
+          end
+          if res[1] then return table.unpack(res, 2, res.n) end
+          error(res[2], 0)
+        end
+      end)
+      if okW then n += 1 end
+    end
+  end
+  S.roleHookNote = "wrapped " .. tostring(n)
+end
+
+local function dumpKeeperConstants()
+  local out = {}
+  for _, path in ipairs(KEEPER_MOD_PATHS) do
+    local mod = requirePath(path)
+    if mod and type(mod) == "table" and type(mod.Constants) == "table" then
+      local ok, d = pcall(deepVal, mod.Constants, 0, nil)
+      if ok then out[#out + 1] = "  " .. path .. ".Constants = " .. tostring(d) end
+    end
+  end
+  return out
+end
+
+local function probeKeeperApi()
+  local out = {}
+  local function try(label, fn, ...)
+    if type(fn) ~= "function" then out[#out + 1] = "  " .. label .. " -> (no fn)"; return end
+    local ok, res = pcall(fn, ...)
+    local shown = "?"
+    if ok then
+      local okD, d = pcall(deepVal, res, 0, nil)
+      shown = okD and d or tostring(res)
+    end
+    out[#out + 1] = "  " .. label .. " -> ok=" .. tostring(ok) .. " res=" .. shown
+  end
+  local char = player.Character
+  local role = requirePath("Client.Gameplay.Player.GoalkeeperRole")
+  local dive = requirePath("Modules.Actions.GoalkeeperDive")
+  local pos = requirePath("Modules.Gameplay.GoalkeeperPositioning")
+  local acts = requirePath("Modules.Actions.GoalkeeperActions")
+  local pred = requirePath("Modules.Gameplay.GoalkeeperPrediction")
+  local assist = requirePath("Modules.Actions.GoalkeeperDiveAssist")
+  if role then
+    try("GoalkeeperRole.IsGoalkeeper(char)", role.IsGoalkeeper, char)
+    try("GoalkeeperRole.IsGoalkeeper()", role.IsGoalkeeper)
+    try("GoalkeeperRole.IsDiveControl()", role.IsDiveControl)
+    try("GoalkeeperRole.IsForcedClearActive()", role.IsForcedClearActive)
+  end
+  if dive then
+    try("GoalkeeperDive.GetValidationDistanceRange(char)", dive.GetValidationDistanceRange, char)
+    try("GoalkeeperDive.GetValidationDistanceRange()", dive.GetValidationDistanceRange)
+    try("GoalkeeperDive.GetRepeatDelayRemaining()", dive.GetRepeatDelayRemaining)
+    try("GoalkeeperDive.IsDiveConstraintActive()", dive.IsDiveConstraintActive)
+  end
+  if pos then
+    try("GoalkeeperPositioning.GetHomePosition(char)", pos.GetHomePosition, char)
+    try("GoalkeeperPositioning.GetHomePosition()", pos.GetHomePosition)
+  end
+  if acts then
+    try("GoalkeeperActions.IsLanded(char)", acts.IsLanded, char)
+    try("GoalkeeperActions.GetClearCommand(char)", acts.GetClearCommand, char)
+    try("GoalkeeperActions.GetClearTargetPosition(char)", acts.GetClearTargetPosition, char)
+  end
+  if assist then
+    try("GoalkeeperDiveAssist.GetAssist()", assist.GetAssist)
+  end
+  if pred then
+    try("GoalkeeperPrediction.GetAnyGoalCrossing()", pred.GetAnyGoalCrossing)
+  end
+  if #out == 0 then out[1] = "  (no keeper modules found)" end
+  return out
+end
+
 local function scanText()
   local out = {}
   local function add(s) out[#out + 1] = tostring(s) end
@@ -420,6 +595,15 @@ local function scanText()
   for i = math.max(1, #S.posLog - 11), #S.posLog do add("  " .. S.posLog[i]) end
   add("KEEPER MODULES:")
   for _, l in ipairs(scanKeeperModules()) do add("  " .. l) end
+  add("ROLE HOOK: " .. tostring(S.roleHookNote) .. "  lastVerdict=" .. tostring(S.verdict))
+  add("ROLE LOG(" .. #S.roleLog .. "):")
+  for i = math.max(1, #S.roleLog - 26), #S.roleLog do add("  " .. S.roleLog[i]) end
+  add("TACKLE TRAFFIC(" .. #S.tackLog .. "):")
+  for i = math.max(1, #S.tackLog - 8), #S.tackLog do add("  " .. S.tackLog[i]) end
+  add("KEEPER CONSTANTS:")
+  for _, l in ipairs(dumpKeeperConstants()) do add(l) end
+  add("KEEPER API PROBE:")
+  for _, l in ipairs(probeKeeperApi()) do add(l) end
   add("ATTR LOG(" .. #S.attrLog .. "):")
   for i = math.max(1, #S.attrLog - 14), #S.attrLog do add("  " .. S.attrLog[i]) end
   add("OUT remotes(" .. #S.outLog .. "):")
@@ -472,7 +656,7 @@ local function refresh()
   ui.toggle.BackgroundColor3 = S.on and Color3.fromRGB(40, 90, 150) or Color3.fromRGB(48, 55, 72)
   local role = S.gk == true and "GK yes" or (S.gk == false and "GK NO" or "GK ?")
   local dmg = S.dmg == true and "immune" or (S.dmg == false and "hittable" or "dmg ?")
-  ui.status.Text = role .. "  " .. dmg .. "  pin " .. tostring(S.pinFixes)
+  ui.status.Text = role .. "  " .. dmg .. "  pin " .. tostring(S.pinFixes) .. "\ndive: " .. tostring(S.verdict)
 end
 
 local function buildUi()
@@ -483,7 +667,7 @@ local function buildUi()
   pcall(function() gui.Parent = player:WaitForChild("PlayerGui") end)
   if not gui.Parent then pcall(function() gui.Parent = game:GetService("CoreGui") end) end
   local frame = Instance.new("Frame")
-  frame.Size = UDim2.new(0, 210, 0, 170)
+  frame.Size = UDim2.new(0, 230, 0, 186)
   frame.Position = UDim2.new(0, 20, 0, 140)
   frame.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
   frame.BorderSizePixel = 0
@@ -517,7 +701,7 @@ local function buildUi()
     pcall(function() gui:Destroy() end)
   end)
   local status = Instance.new("TextLabel")
-  status.Size = UDim2.new(1, -20, 0, 34)
+  status.Size = UDim2.new(1, -20, 0, 50)
   status.Position = UDim2.new(0, 10, 0, 130)
   status.BackgroundTransparency = 1
   status.TextColor3 = Color3.fromRGB(190, 205, 230)
@@ -588,6 +772,7 @@ local function tick()
   if char then
     watchAttr(char)
     if not S.ctl then installWalkBlock() end
+    if not S.roleMod then installRoleHook() end
     if S.on then
       pinKeeper(char)
       if now >= S.lastPin + 1 then
