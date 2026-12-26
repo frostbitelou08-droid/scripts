@@ -1,13 +1,15 @@
 -- ============================================================
---  Illegal Soccer - Goalkeeper lock  (illegal-gk.lua)  v1
+--  Illegal Soccer - Goalkeeper lock  (illegal-gk.lua)  v2
 --  Holds you as the goalkeeper: keeps you on the keeper spot between the ball
 --  and your own goal even when the ball and the play are far outside the box.
---  Rushes out only when the ball is close, jumps for high balls, and can
---  re-claim the keeper role through the game's own module when it exists.
---  Keys: G toggle GK lock, H unload.  Panel buttons do the rest.
+--  v2: PINS the game's keeper status (the ActiveGoalkeeper character attribute,
+--  read by MatchSettings.IsGoalkeeperCharacter) every frame, so the game keep
+--  treating you as the goalkeeper ANYWHERE on the field (and keep your keeper
+--  damage immunity). Turn GK LOCK off to keep only the pin and steer yourself.
+--  Keys: G toggle GK lock, P toggle keeper pin, H unload.  Panel: the rest.
 -- ============================================================
 
-local VERSION = "1"
+local VERSION = "2"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -27,6 +29,8 @@ local S = {
   roleApi = nil, claimNote = "-",
   lastReason = "starting", moves = 0, errs = 0, lastErr = "",
   conns = {}, gui = nil, ui = {}, mods = {},
+  pin = true, pinNames = {}, pinFixes = 0,
+  gkChar = nil, gkDmg = nil, gkZone = nil, gkPath = nil,
 }
 
 local MOD_PATHS = {
@@ -186,6 +190,39 @@ local function keeperAttrs(inst)
   return out
 end
 
+local function matchCall(name, arg)
+  local match = S.mods.match
+  if not match or type(match[name]) ~= "function" then return nil end
+  local ok, res = pcall(match[name], arg)
+  if ok and type(res) == "boolean" then return res end
+  return nil
+end
+
+local function pinKeeper(char)
+  if not S.pin or not char then return end
+  local ok, attrs = pcall(function() return char:GetAttributes() end)
+  if ok and type(attrs) == "table" then
+    for k, v in pairs(attrs) do
+      local lk = tostring(k):lower()
+      local isKeeperName = lk:find("keeper", 1, true) or lk:find("goalkeeper", 1, true) or lk == "gk"
+        or lk:find("keeperzone", 1, true) or lk:find("goalkeeperzone", 1, true)
+      if isKeeperName and type(v) == "boolean" then
+        S.pinNames[k] = true
+        if v ~= true then
+          pcall(function() char:SetAttribute(k, true) end)
+          S.pinFixes += 1
+        end
+      end
+    end
+  end
+  for k in pairs(S.pinNames) do
+    if char:GetAttribute(k) ~= true then
+      pcall(function() char:SetAttribute(k, true) end)
+      S.pinFixes += 1
+    end
+  end
+end
+
 local function keeperRemotes()
   local list = {}
   local remotes = RS:FindFirstChild("Remotes")
@@ -270,9 +307,16 @@ local function tick()
     grantStamina()
   end
 
+  pinKeeper(char)
+
   if now >= S.nextRole then
     S.nextRole = now + 0.5
-    S.roleApi = roleKeeperApi(player)
+    S.gkChar = matchCall("IsGoalkeeperCharacter", char)
+    S.gkDmg = matchCall("IsGoalkeeperDamageEnabled", char)
+    S.gkZone = matchCall("IsGoalkeeperZoneMode", char)
+    S.gkPath = matchCall("AreGoalkeeperPathsEnabled", char)
+    S.roleApi = S.gkChar
+    if S.roleApi == nil then S.roleApi = roleKeeperApi(player) end
     if S.role and S.roleApi == false and now >= S.nextClaim then
       S.nextClaim = now + 2.0
       claimKeeper(char)
@@ -338,6 +382,9 @@ local function scanText()
     end
   end
   local ca = keeperAttrs(char)
+  add("pin=" .. tostring(S.pin) .. " pinFixes=" .. tostring(S.pinFixes) .. " pinNames=" .. table.concat((function() local t = {} for k in pairs(S.pinNames) do t[#t+1] = tostring(k) end return t end)(), ","))
+  add("gk api: IsGoalkeeperCharacter=" .. tostring(S.gkChar) .. " IsGoalkeeperDamageEnabled=" .. tostring(S.gkDmg)
+    .. " IsGoalkeeperZoneMode=" .. tostring(S.gkZone) .. " AreGoalkeeperPathsEnabled=" .. tostring(S.gkPath))
   add("char keeper attrs=" .. (#ca > 0 and table.concat(ca, ", ") or "(none)"))
   local pa = keeperAttrs(player)
   add("player keeper attrs=" .. (#pa > 0 and table.concat(pa, ", ") or "(none)"))
@@ -410,14 +457,17 @@ local function refresh()
   b.btnJump.Text = "JUMP: " .. (S.jump and "ON" or "OFF")
   b.btnJump.BackgroundColor3 = S.jump and ON_COLOR or OFF_COLOR
   b.btnGoal.Text = "GOAL: " .. tostring(ownGoalSide() or "?") .. " (swap)"
+  b.btnPin.Text = "KEEPER PIN: " .. (S.pin and "ON" or "OFF")
+  b.btnPin.BackgroundColor3 = S.pin and ON_COLOR or OFF_COLOR
 end
 
 local function updateStatus()
   local b = S.ui
   if not b or not b.status then return end
-  local roleTxt = S.roleApi == true and "game GK" or (S.roleApi == false and "not GK" or "api?")
-  b.status.Text = "GK LOCK: " .. (S.lock and "ON" or "OFF") .. "  |  " .. tostring(S.lastReason) .. "\nrole: " .. roleTxt
-  b.diag.Text = "moves " .. S.moves .. "  errs " .. S.errs .. "  claim: " .. tostring(S.claimNote)
+  local roleTxt = S.gkChar == true and "GK yes" or (S.gkChar == false and "GK NO" or "api?")
+  local dmgTxt = S.gkDmg == false and "immune" or (S.gkDmg == true and "hittable" or "?")
+  b.status.Text = "LOCK: " .. (S.lock and "ON" or "OFF") .. "  PIN: " .. (S.pin and "ON" or "OFF") .. "  |  " .. tostring(S.lastReason) .. "\nrole: " .. roleTxt .. "  dmg: " .. dmgTxt
+  b.diag.Text = "pinFixes " .. S.pinFixes .. "  moves " .. S.moves .. "  errs " .. S.errs .. "  claim: " .. tostring(S.claimNote)
     .. (S.lastErr ~= "" and ("\nerr: " .. tostring(S.lastErr):sub(1, 120)) or "")
 end
 
@@ -440,7 +490,7 @@ local function buildUI()
 
   local frame = Instance.new("Frame")
   frame.Name = "Frame"
-  frame.Size = UDim2.new(0, 262, 0, 330)
+  frame.Size = UDim2.new(0, 262, 0, 366)
   frame.Position = UDim2.new(0, 20, 0, 140)
   frame.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
   frame.BackgroundTransparency = 0.08
@@ -520,10 +570,14 @@ local function buildUI()
   S.ui.btnUnload = makeBtn(frame, "UNLOAD [H]", 134, 140, 118, 30, function()
     S.stop()
   end)
+  S.ui.btnPin = makeBtn(frame, "KEEPER PIN: ON", 10, 176, 118, 30, function()
+    S.pin = not S.pin
+    refresh()
+  end)
 
   local status = Instance.new("TextLabel")
   status.Size = UDim2.new(1, -20, 0, 44)
-  status.Position = UDim2.new(0, 10, 0, 178)
+  status.Position = UDim2.new(0, 10, 0, 214)
   status.BackgroundTransparency = 1
   status.TextColor3 = Color3.fromRGB(215, 228, 245)
   status.Font = Enum.Font.GothamMedium
@@ -537,7 +591,7 @@ local function buildUI()
 
   local diag = Instance.new("TextLabel")
   diag.Size = UDim2.new(1, -20, 0, 70)
-  diag.Position = UDim2.new(0, 10, 0, 228)
+  diag.Position = UDim2.new(0, 10, 0, 262)
   diag.BackgroundTransparency = 1
   diag.TextColor3 = Color3.fromRGB(150, 165, 185)
   diag.Font = Enum.Font.Gotham
@@ -550,12 +604,12 @@ local function buildUI()
 
   local hint = Instance.new("TextLabel")
   hint.Size = UDim2.new(1, -20, 0, 24)
-  hint.Position = UDim2.new(0, 10, 0, 300)
+  hint.Position = UDim2.new(0, 10, 0, 334)
   hint.BackgroundTransparency = 1
   hint.TextColor3 = Color3.fromRGB(110, 125, 145)
   hint.Font = Enum.Font.Gotham
   hint.TextSize = 10
-  hint.Text = "G = lock on/off  |  H = unload"
+  hint.Text = "G lock | P keeper pin | H unload"
   hint.Parent = frame
 end
 
@@ -589,6 +643,9 @@ S.conns[#S.conns + 1] = UIS.InputBegan:Connect(function(input, processed)
   if processed then return end
   if input.KeyCode == Enum.KeyCode.G then
     S.lock = not S.lock
+    refresh()
+  elseif input.KeyCode == Enum.KeyCode.P then
+    S.pin = not S.pin
     refresh()
   elseif input.KeyCode == Enum.KeyCode.H then
     S.stop()
