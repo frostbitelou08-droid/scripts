@@ -1,5 +1,17 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v13
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v14
+--  v14: YOUR v13 SCAN SHOWED NO BALL IN THE WORLD (ball=nil), so every kick was
+--  rejected by the server for that reason. New:
+--   - SCAN starts with a BALL line (position + distance) and PUNCH LOG records
+--     the ball distance at every attempt
+--   - the keeper clear is also sent in the game's real ActionCommand shape
+--     (ShotTime / ActionId / AimDirection vector / Mode / PlayerVelocity - the
+--     exact fields the game's own GoalkeeperDive command carries), trying
+--     Mode = GoalkeeperClear, GoalkeeperPunch, Clear, Punch, Kick
+--   - SCAN dumps the action modules (ActionCommands, ActionRemoteProtocol,
+--     ActionMotion, ChargedAction, KickCore, Shoot, GoalkeeperRole): keys +
+--     function internals (constants/upvalues)
+--   - the game's own Kick input is now held 0.12s (was press+release instantly)
 --  v13: user bindings: Kick = key "0", GK punch = Left mouse button.
 --   - PUNCH also send a REAL left-mouse click through VirtualInputManager (the
 --     game's own keeper-punch input path), press + release 0.14s later
@@ -69,7 +81,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "13"
+local VERSION = "14"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -337,6 +349,12 @@ local function ctxNow()
   end
   if best then parts[#parts + 1] = string.format("home %s d=%.1f", best, bestD) end
   return table.concat(parts, " ")
+end
+
+local function ballNow()
+  local okB, ball = pcall(function() return game:GetService("Workspace"):FindFirstChild("Ball") end)
+  if okB and ball and ball:IsA("BasePart") then return ball.Position end
+  return nil
 end
 
 -- record outgoing remote calls (skip movement chatter)
@@ -922,6 +940,12 @@ local function fnInternals(fn, label)
       if not okU or nm2 == nil then break end
       local okD, d = pcall(descVal, val)
       out[#out + 1] = "  upvalue[" .. i .. "] " .. tostring(nm2) .. " = " .. (okD and d or type(val)):sub(1, 200)
+      if type(val) == "table" then
+        local tk = {}
+        local tn = 0
+        for kk in pairs(val) do tn += 1 if tn <= 16 then tk[#tk + 1] = tostring(kk) end end
+        if tn > 0 then out[#out + 1] = "    ^ keys(" .. tn .. "): " .. table.concat(tk, ","):sub(1, 220) end
+      end
     end
   else
     out[#out + 1] = "  (no getupvalue)"
@@ -1027,6 +1051,51 @@ local function scanControls()
   return out
 end
 
+-- ===== v14: dump the action protocol modules (how the game sends commands) =====
+local ACTION_MODS = {
+  "Modules.Actions.ActionCommands",
+  "Modules.Actions.ActionRemoteProtocol",
+  "Modules.Actions.ActionMotion",
+  "Modules.Actions.ActionChargeState",
+  "Modules.Actions.ActionLocks",
+  "Modules.Actions.ChargedAction",
+  "Modules.Actions.KickCore",
+  "Modules.Actions.Shoot",
+  "Modules.Actions.Kick",
+  "Client.Gameplay.Actions.Shoot",
+  "Client.Gameplay.Actions.ChargedKick",
+  "Client.Gameplay.Player.GoalkeeperRole",
+}
+local function scanActionMods()
+  local out = {}
+  local budget = 34
+  for _, p in ipairs(ACTION_MODS) do
+    local m = requirePath(p)
+    if type(m) ~= "table" then
+      out[#out + 1] = p .. ": NOT FOUND"
+    else
+      local ks, fns = {}, {}
+      for k, v in pairs(m) do
+        ks[#ks + 1] = tostring(k) .. ":" .. typeof(v)
+        if type(v) == "function" then fns[#fns + 1] = tostring(k) end
+      end
+      table.sort(ks)
+      table.sort(fns)
+      out[#out + 1] = p .. "(" .. #ks .. "): " .. table.concat(ks, ", "):sub(1, 700)
+      for _, nm in ipairs(fns) do
+        local ln = string.lower(nm)
+        if budget > 0 and (ln:find("command", 1, true) or ln:find("send", 1, true) or ln:find("fire", 1, true)
+          or ln:find("protocol", 1, true) or ln:find("clear", 1, true) or ln:find("input", 1, true)
+          or ln:find("dive", 1, true) or ln:find("start", 1, true) or ln:find("encode", 1, true)) then
+          budget -= 1
+          for _, l in ipairs(fnInternals(m[nm], p .. "." .. nm)) do out[#out + 1] = "  " .. l end
+        end
+      end
+    end
+  end
+  return out
+end
+
 local function tryKeeperClear(reason, forceAll)
   local now = os.clock()
   if now < S.lastPunch + 0.30 then return false end
@@ -1045,6 +1114,15 @@ local function tryKeeperClear(reason, forceAll)
     pushRing(S.punchLog, reason .. " | " .. s)
   end
   local function stopNow() return fired and not forceAll end
+  do
+    local bp0 = ballNow()
+    local root0 = char:FindFirstChild("HumanoidRootPart")
+    if bp0 and root0 then
+      note("ball " .. string.format("%.1f", (bp0 - root0.Position).Magnitude) .. " studs")
+    else
+      note("NO BALL in workspace (server rejects kicks with no ball)")
+    end
+  end
   -- v13: the game's own punch is the Left mouse button - click it for real
   if S.on then
     local clicked = fireMouseClick(reason)
@@ -1190,6 +1268,11 @@ local function tryKeeperClear(reason, forceAll)
               task.delay(0.45, function()
                 pcall(function() sc.HandleInputEnded(input, false) end)
               end)
+            elseif endAct == "Kick" then
+              task.delay(0.12, function()
+                local okE, errE = pcall(function() sc.HandleInputEnded(input, false) end)
+                pushRing(S.punchLog, "shoot.Ended(Kick) +0.12s ok=" .. tostring(okE) .. (okE and "" or (" " .. tostring(errE):sub(1, 60))))
+              end)
             else
               callIt("shoot.Ended(" .. endAct .. ")", sc.HandleInputEnded, input, false)
             end
@@ -1198,6 +1281,45 @@ local function tryKeeperClear(reason, forceAll)
       end
     else
       note("no shoot client module")
+    end
+  end
+  -- v14: the clear command in the game's own ActionCommand shape (the exact
+  -- fields the game's GoalkeeperDive command carries) with every likely Mode
+  if ga then
+    local ctx = S.clearCtx
+    if not ctx then
+      for _, c in ipairs(ctxs) do if c.name == "synthCtx" then ctx = c.v end end
+    end
+    if ctx then
+      local okC, base = pcall(ga.GetClearCommand, char, ctx)
+      if okC and type(base) == "table" then
+        local okD, dir = pcall(ga.GetClearForwardDirection, char, ctx)
+        if not okD or typeof(dir) ~= "Vector3" then dir = aim end
+        local rootV = char:FindFirstChild("HumanoidRootPart")
+        local pvel = (rootV and rootV.AssemblyLinearVelocity) or Vector3.new(0, 0, 0)
+        local modes = { "GoalkeeperClear", "GoalkeeperPunch", "Clear", "Punch", "Kick" }
+        for _, mode in ipairs(modes) do
+          local cmd = {}
+          for k, v in pairs(base) do cmd[k] = v end
+          cmd.ShotTime = os.clock()
+          cmd.ActionId = 3596570000000000 + math.floor(os.clock() * 1000) % 1000000000
+          cmd.AimDirection = dir
+          cmd.PlayerVelocity = pvel
+          cmd.Mode = mode
+          cmd.DirectionName = "F"
+          cmd.Kind = "Tackle"
+          S.punchLabel = "ActionCommand/" .. mode
+          S.punchLabelAt = os.clock()
+          S.punchArmed = true
+          S.punchSent = nil
+          local okF = fireTackle({ Protocol = "ActionCommand", Command = cmd })
+          S.punchArmed = false
+          if okF then fired = true end
+          note("ActionCommand Mode=" .. mode .. " dir=" .. tostring(dir) .. " fired=" .. tostring(okF))
+        end
+      else
+        note("GetClearCommand(base) err: " .. tostring(base):sub(1, 100))
+      end
     end
   end
   local msg = reason .. ": " .. (fired and "SENT " or "none sent") .. " | " .. table.concat(notes, " | ")
@@ -1477,6 +1599,15 @@ local function scanText()
     .. " IsGoalkeeperZoneMode=" .. tostring(S.zone) .. " AreGoalkeeperPathsEnabled=" .. tostring(S.paths))
   local root = char and char:FindFirstChild("HumanoidRootPart")
   add("charPos=" .. tostring(root and root.Position))
+  do
+    local bp = ballNow()
+    if bp then
+      local bd = (root and root.Position) and (bp - root.Position).Magnitude or nil
+      add(string.format("BALL: pos=%.1f,%.1f,%.1f distToMe=%s", bp.X, bp.Y, bp.Z, bd and string.format("%.1f", bd) or "?"))
+    else
+      add("BALL: NIL in workspace - the server rejects kicks/punch without the ball (test while the ball is in play)")
+    end
+  end
   add("matchModule=" .. (matchMod and "yes" or "no") .. " setterNote=" .. tostring(S.setterNote))
   local ca = keeperAttrs(char)
   add("char keeper attrs=" .. (#ca > 0 and table.concat(ca, ", ") or "(none)"))
@@ -1522,6 +1653,8 @@ local function scanText()
       end
     end
   end
+  add("ACTION MODULES:")
+  for _, l in ipairs(scanActionMods()) do add("  " .. l) end
   do
     local found = {}
     local function walk(node, prefix, depth)
@@ -1590,7 +1723,7 @@ local function scanText()
   add("ROLE LOG(" .. #S.roleLog .. "):")
   for i = math.max(1, #S.roleLog - 26), #S.roleLog do add("  " .. S.roleLog[i]) end
   add("TACKLE TRAFFIC(" .. #S.tackLog .. "):")
-  for i = math.max(1, #S.tackLog - 8), #S.tackLog do add("  " .. S.tackLog[i]) end
+  for i = math.max(1, #S.tackLog - 14), #S.tackLog do add("  " .. S.tackLog[i]) end
   add("KEEPER CONSTANTS:")
   for _, l in ipairs(dumpKeeperConstants()) do add(l) end
   add("KEEPER API PROBE:")
