@@ -1,5 +1,17 @@
 -- ============================================================
---  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v10
+--  Illegal Soccer - GK ANYWHERE  (illegal-gk.lua)  v12
+--  v12: PUNCH context fix. The v11 scan proved ClearBall/GetClearCommand take a
+--  context object (arg 2) with RequestInput + GetDefendGoalPosition; passing a
+--  Vector3/nil made every clear call error out. v12:
+--   - SCAN searches every ModuleScript for a table with RequestInput /
+--     GetDefendGoalPosition (the clear context) and dumps it
+--   - SCAN dumps ClearBall/GetClearCommand internals (upvalues + constants when
+--     the executor exposes debug.getupvalue / getupvalues / getconstants)
+--   - PUNCH TEST call GetClearCommand / ClearBall with that context (the game's
+--     own if found, else a synthetic one), log every attempt on its own line
+--     (no more 900-char joined message that cut the list off)
+--   - GoalkeeperRole.HandleInputBegan / HandleInputEnded are wrapped too, so the
+--     game's own keeper input path shows up in ROLE LOG
 --  v10: FAST STANDUP. Patch the game's GoalkeeperDive timings (movement restore
 --  1.125s -> 0.4s, animation stop 1.3s -> 0.5s, repeat delay 1.875 -> 0.35,
 --  ragdoll buffer 2 -> 0.15), stop the dive/get-up animation right after the dive,
@@ -49,7 +61,7 @@
 --  your position, and dump the keys of every goalkeeper module.
 -- ============================================================
 
-local VERSION = "11"
+local VERSION = "12"
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
@@ -85,6 +97,7 @@ local S = {
   diveConstNote = "-", diveConstDone = false, diveAnimIds = {}, diveStart = -99,
   fastStage = 0, fastRestores = 0, fastStops = 0, standLog = {},
   stamNote = "-", stamNext = 0, lastKickAt = 0, releaseAt = nil, unfreezeN = 0, kickLog = {}, frozenNote = "-", diveCtlForced = false, nextCtlState = 0,
+  clearCtx = nil, clearCtxPath = "-", clearCtxHits = {}, clearCtxDone = false,
 }
 
 local MATCH_PATH = "Modules.Gameplay.MatchSettings"
@@ -566,6 +579,7 @@ local ROLE_PATH = "Client.Gameplay.Player.GoalkeeperRole"
 local ROLE_FNS = {
   "HandleExecuteRejected", "OnRoleChanged", "Dive", "HandleDiveCatch", "HandleGoalkeeperImpact",
   "HandleForcedClear", "OnDivePerformed", "Init", "UpdatePossession", "UpdateControlState",
+  "HandleInputBegan", "HandleInputEnded",
 }
 local ROLE_WATCH = { "IsGoalkeeper", "IsForcedClearActive", "IsDiveControl" }
 
@@ -811,6 +825,123 @@ local function fnArity(fn)
   return "?"
 end
 
+-- ===== v12: find the keeper-clear CONTEXT object =====
+-- GoalkeeperActions.ClearBall / GetClearCommand take a context table as arg 2
+-- that must have .RequestInput and .GetDefendGoalPosition (v11 scan proved it).
+local function scanClearCtx()
+  local out = {}
+  if S.clearCtxDone then
+    out[#out + 1] = "cached ctx=" .. tostring(S.clearCtxPath) .. " hits=" .. #(S.clearCtxHits or {})
+    for _, l in ipairs(S.clearCtxHits or {}) do out[#out + 1] = "  " .. l end
+    return out
+  end
+  local n = 0
+  local hits = {}
+  local function check(path, v, depth)
+    if type(v) ~= "table" or depth > 2 then return end
+    local ri, gd = v.RequestInput, v.GetDefendGoalPosition
+    if ri ~= nil or gd ~= nil then
+      hits[#hits + 1] = path .. " RequestInput=" .. type(ri) .. " GetDefendGoalPosition=" .. type(gd)
+      if type(ri) == "function" and type(gd) == "function" and not S.clearCtx then
+        S.clearCtx = v
+        S.clearCtxPath = path
+      end
+    end
+    local okM, mt = pcall(getmetatable, v)
+    local idx = okM and type(mt) == "table" and (mt.__index or mt)
+    if type(idx) == "table" and idx ~= v then
+      local ri2, gd2 = idx.RequestInput, idx.GetDefendGoalPosition
+      if ri2 ~= nil or gd2 ~= nil then
+        hits[#hits + 1] = path .. " (mt) RequestInput=" .. type(ri2) .. " GetDefendGoalPosition=" .. type(gd2)
+        if type(ri2) == "function" and type(gd2) == "function" and not S.clearCtx then
+          S.clearCtx = v
+          S.clearCtxPath = path
+        end
+      end
+    end
+  end
+  local function walk(node, prefix, depth)
+    if depth > 6 or n >= 400 then return end
+    local ok, kids = pcall(function() return node:GetChildren() end)
+    if not ok then return end
+    for _, c in ipairs(kids) do
+      if c:IsA("ModuleScript") then
+        n += 1
+        local p = prefix .. c.Name
+        local okR, mod = pcall(require, c)
+        if okR and type(mod) == "table" then
+          check(p, mod, 0)
+          local cnt = 0
+          for k, v in pairs(mod) do
+            cnt += 1
+            if cnt > 60 then break end
+            if type(v) == "table" then check(p .. "." .. tostring(k), v, 1) end
+          end
+        end
+      elseif c:IsA("Folder") then
+        walk(c, prefix .. c.Name .. ".", depth + 1)
+      end
+    end
+  end
+  pcall(walk, RS, "", 1)
+  S.clearCtxDone = true
+  S.clearCtxHits = hits
+  out[#out + 1] = "modules=" .. n .. " hits=" .. #hits .. " ctx=" .. tostring(S.clearCtxPath)
+  for _, l in ipairs(hits) do out[#out + 1] = "  " .. l end
+  return out
+end
+
+local function findDebugFn(nm)
+  if type(debug) == "table" and type(debug[nm]) == "function" then return debug[nm] end
+  if type(env) == "table" and type(env[nm]) == "function" then return env[nm] end
+  local ok, g = pcall(function() return rawget(_G, nm) end)
+  if ok and type(g) == "function" then return g end
+  return nil
+end
+
+-- dump the internals of a game function (upvalues / constants) when the
+-- executor's debug helpers exist - tells us what the function expect.
+local function fnInternals(fn, label)
+  local out = {}
+  if type(fn) ~= "function" then out[1] = label .. ": (no fn)" return out end
+  local okA, a1, a2 = pcall(function() return debug.info(fn, "a") end)
+  out[#out + 1] = label .. " arity=" .. tostring(okA and a1 or "?") .. (okA and a2 and " vararg" or "")
+  local gu = findDebugFn("getupvalue")
+  if gu then
+    for i = 1, 24 do
+      local okU, nm2, val = pcall(gu, fn, i)
+      if not okU or nm2 == nil then break end
+      local okD, d = pcall(descVal, val)
+      out[#out + 1] = "  upvalue[" .. i .. "] " .. tostring(nm2) .. " = " .. (okD and d or type(val)):sub(1, 200)
+    end
+  else
+    out[#out + 1] = "  (no getupvalue)"
+  end
+  local gus = findDebugFn("getupvalues")
+  if gus and not gu then
+    local okG, ups = pcall(gus, fn)
+    if okG and type(ups) == "table" then
+      local cnt = 0
+      for k, v in pairs(ups) do
+        cnt += 1
+        if cnt > 24 then break end
+        local okD, d = pcall(descVal, v)
+        out[#out + 1] = "  upvalues[" .. tostring(k) .. "] = " .. (okD and d or type(v)):sub(1, 200)
+      end
+    end
+  end
+  local gc = findDebugFn("getconstants")
+  if gc then
+    local okC, cs = pcall(gc, fn)
+    if okC and type(cs) == "table" then
+      local parts = {}
+      for i = 1, math.min(#cs, 60) do parts[#parts + 1] = tostring(cs[i]) end
+      out[#out + 1] = "  constants=" .. table.concat(parts, ", "):sub(1, 700)
+    end
+  end
+  return out
+end
+
 local function tryKeeperClear(reason, forceAll)
   local now = os.clock()
   if now < S.lastPunch + 0.30 then return false end
@@ -821,9 +952,13 @@ local function tryKeeperClear(reason, forceAll)
   local ga = requirePath("Modules.Actions.GoalkeeperActions")
   local role = S.roleMod or requirePath(ROLE_PATH)
   local aim = punchDir()
+  if forceAll and not S.clearCtxDone then pcall(scanClearCtx) end
   local notes = {}
   local fired = false
-  local function note(s) notes[#notes + 1] = s end
+  local function note(s)
+    notes[#notes + 1] = s
+    pushRing(S.punchLog, reason .. " | " .. s)
+  end
   local function stopNow() return fired and not forceAll end
   local function callIt(label, fn, ...)
     if type(fn) ~= "function" then return nil end
@@ -846,7 +981,7 @@ local function tryKeeperClear(reason, forceAll)
     else
       shown = "ERR " .. tostring(res[2])
     end
-    note(label .. " a=" .. fnArity(fn) .. " ok=" .. tostring(res[1]) .. " sent=" .. tostring(sent or "-") .. " res=" .. shown:sub(1, 160))
+    note(label .. " a=" .. fnArity(fn) .. " ok=" .. tostring(res[1]) .. " sent=" .. tostring(sent or "-") .. " res=" .. shown:sub(1, 260))
     if res[1] then return res[2] end
     return nil
   end
@@ -859,18 +994,58 @@ local function tryKeeperClear(reason, forceAll)
       note(label .. " -> sendClearCmd=" .. tostring(okS))
     end
   end
+  -- v12: build the clear CONTEXT candidates. The clear functions take a context
+  -- object as arg 2 with .RequestInput and .GetDefendGoalPosition; v11 passed a
+  -- Vector3/nil there and every call errored. Use the game's own context when
+  -- the module search found it, plus a synthetic one as fallback.
+  local ctxs = {}
+  if S.clearCtx then
+    ctxs[#ctxs + 1] = { name = "gameCtx(" .. tostring(S.clearCtxPath) .. ")", v = S.clearCtx }
+  end
+  do
+    local home = nil
+    local tname = tostring(player.Team and player.Team.Name or "")
+    for _, kp in ipairs(findKeeperParts()) do
+      if tname ~= "" and string.find(kp.name, tname, 1, true) then home = kp.pos break end
+    end
+    local syn = {}
+    syn.GetDefendGoalPosition = function(self, ...) return home or Vector3.new(0, 0, 0) end
+    syn.RequestInput = function(self, ...)
+      pushRing(S.punchLog, reason .. " | synth.RequestInput(" .. descArgs(...) .. ")")
+      return nil
+    end
+    ctxs[#ctxs + 1] = { name = "synthCtx", v = syn }
+  end
   if ga then
-    if not stopNow() then fireReturned("ClearBall(char,aim)", callIt("ClearBall(char,aim)", ga.ClearBall, char, aim)) end
-    if not stopNow() then fireReturned("ClearBall(char,aim,1)", callIt("ClearBall(char,aim,1)", ga.ClearBall, char, aim, 1)) end
-    if not stopNow() then fireReturned("ClearBall(char)", callIt("ClearBall(char)", ga.ClearBall, char)) end
-    if not stopNow() then fireReturned("ClearBall(char,aim,0.4)", callIt("ClearBall(char,aim,0.4)", ga.ClearBall, char, aim, 0.4)) end
-    if not stopNow() then fireReturned("GetClearCommand(char,aim)", callIt("GetClearCommand(char,aim)", ga.GetClearCommand, char, aim)) end
-    if not stopNow() then fireReturned("GetClearCommand(char)", callIt("GetClearCommand(char)", ga.GetClearCommand, char)) end
-    if not stopNow() then fireReturned("GetClearCommand(char,aim,0.4)", callIt("GetClearCommand(char,aim,0.4)", ga.GetClearCommand, char, aim, 0.4)) end
-    if not stopNow() then callIt("GetClearTargetPosition(char)", ga.GetClearTargetPosition, char) end
-    if not stopNow() then callIt("GetClearForwardDirection(char)", ga.GetClearForwardDirection, char) end
-    if not stopNow() then callIt("TryKickCrowdingOpponent(char)", ga.TryKickCrowdingOpponent, char) end
-    if not stopNow() then callIt("StartJump(char)", ga.StartJump, char) end
+    local cmdT = { AimDirection = aim, Kind = "Tackle" }
+    for _, c in ipairs(ctxs) do
+      if stopNow() then break end
+      local nm, ctx = c.name, c.v
+      if not stopNow() then
+        local r = callIt("GetClearCommand(char," .. nm .. ")", ga.GetClearCommand, char, ctx)
+        fireReturned("GetClearCommand#" .. nm, r)
+      end
+      if not stopNow() then
+        local r = callIt("GetClearCommand(char," .. nm .. ",cmd)", ga.GetClearCommand, char, ctx, { AimDirection = aim, Kind = "Tackle" })
+        fireReturned("GetClearCommand#" .. nm .. "#cmd", r)
+      end
+      if not stopNow() then
+        local r = callIt("ClearBall(char," .. nm .. ")", ga.ClearBall, char, ctx)
+        fireReturned("ClearBall#" .. nm, r)
+      end
+      if not stopNow() then
+        local r = callIt("ClearBall(char," .. nm .. ",cmd)", ga.ClearBall, char, ctx, cmdT)
+        fireReturned("ClearBall#" .. nm .. "#cmd", r)
+      end
+      if not stopNow() then
+        local r = callIt("ClearBall(char," .. nm .. ",cmd,1)", ga.ClearBall, char, ctx, cmdT, 1)
+        fireReturned("ClearBall#" .. nm .. "#cmd#1", r)
+      end
+      if not stopNow() then callIt("GetClearTargetPosition(char," .. nm .. ")", ga.GetClearTargetPosition, char, ctx) end
+      if not stopNow() then callIt("GetClearForwardDirection(char," .. nm .. ")", ga.GetClearForwardDirection, char, ctx) end
+      if not stopNow() then callIt("GetPassTargetPosition(char," .. nm .. ")", ga.GetPassTargetPosition, char, ctx) end
+      if not stopNow() then callIt("ClampClearAimDirection(char," .. nm .. ",aim)", ga.ClampClearAimDirection, char, ctx, aim) end
+    end
   else
     note("no GoalkeeperActions module")
   end
@@ -917,9 +1092,9 @@ local function tryKeeperClear(reason, forceAll)
     end
   end
   local msg = reason .. ": " .. (fired and "SENT " or "none sent") .. " | " .. table.concat(notes, " | ")
-  if #msg > 900 then msg = msg:sub(1, 900) .. "..." end
+  if #msg > 400 then msg = msg:sub(1, 400) .. "..." end
   S.punchNote = msg
-  pushRing(S.punchLog, msg)
+  pushRing(S.punchLog, reason .. " == " .. (fired and "SENT" or "none sent") .. " (" .. #notes .. " tries)")
   return fired
 end
 
@@ -1218,10 +1393,21 @@ local function scanText()
   for i = math.max(1, #S.kickLog - 8), #S.kickLog do add("  " .. S.kickLog[i]) end
   add("PUNCH: fires=" .. tostring(S.punchFires) .. " tries=" .. tostring(S.punchTries) .. " last=" .. tostring(S.punchNote))
   add("PUNCH LOG(" .. #S.punchLog .. "):")
-  for i = math.max(1, #S.punchLog - 5), #S.punchLog do add("  " .. S.punchLog[i]) end
+  for i = math.max(1, #S.punchLog - 45), #S.punchLog do add("  " .. tostring(S.punchLog[i]):sub(1, 420)) end
   add("PUNCH REPLIES(" .. #S.punchReplies .. "):")
   for i = math.max(1, #S.punchReplies - 12), #S.punchReplies do add("  " .. S.punchReplies[i]) end
   add("shootClient=" .. tostring(S.punchShootPath))
+  add("CLEAR CTX SEARCH:")
+  for _, l in ipairs(scanClearCtx()) do add("  " .. l) end
+  add("CLEAR FN INTERNALS:")
+  do
+    local gaD = requirePath("Modules.Actions.GoalkeeperActions")
+    if gaD then
+      for _, nmI in ipairs({ "ClearBall", "GetClearCommand", "GetClearTargetPosition", "GetClearForwardDirection", "ClampClearAimDirection", "GetPassTargetPosition" }) do
+        for _, l in ipairs(fnInternals(gaD[nmI], "GoalkeeperActions." .. nmI)) do add("  " .. l) end
+      end
+    end
+  end
   do
     local found = {}
     local function walk(node, prefix, depth)
