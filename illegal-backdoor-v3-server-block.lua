@@ -5,7 +5,7 @@
 =====================================================================
   0) SERVER ECHO (v3)  - the BLOCK button now also fires the best
                server route found (WIN / sweep) at the same spot so
-               the MAIN account sees a real prop. "SEND SERVER [V]"
+               the MAIN account sees a real prop. "SEND SERVER [B]"
                = full sweep: spawn-ish remotes x block payloads; the
                first one that makes the SERVER spawn a part is saved
                and reused by every block/wall/platform after that.
@@ -731,7 +731,7 @@ local function serverEcho(cf, size, kind, deep)
 		elseif deep then
 			S.info = "no server spawn — PROBE SMART [P], then tap a WIN, or LOG a real prop use"
 		else
-			S.info = "local only (no WIN yet) — press V for the full server sweep"
+			S.info = "local only (no WIN yet) — press B for the full server sweep"
 		end
 		refreshUI()
 	end)
@@ -854,7 +854,7 @@ local platBtn = makeBtn(rowS2, "PLATFORM", 1, 3, Color3.fromRGB(34, 62, 90))
 local throwBtn = makeBtn(rowS2, "THROW [T]", 2, 3, Color3.fromRGB(34, 84, 60))
 
 local rowS3 = newRow(8, 30)
-local echoBtn = makeBtn(rowS3, "SEND SERVER [V]", 0, 2, Color3.fromRGB(120, 70, 24))
+local echoBtn = makeBtn(rowS3, "SEND SERVER [B]", 0, 2, Color3.fromRGB(120, 70, 24))
 local autoBtn = makeBtn(rowS3, "AUTO-SRV: ON", 1, 2, Color3.fromRGB(34, 102, 74))
 
 local rowP = newRow(4, 30)
@@ -915,7 +915,7 @@ refreshUI = function()
 	if S.dead or not gui then return end
 	infoLbl.Text = S.info
 	statusLbl.Text = S.probing and "probing..." or (S.echoBusy and "echo..." or (S.realRoute and "SERVER ok" or (S.logOn and "log on" or "local")))
-	echoBtn.Text = S.echoBusy and "SERVER..." or "SEND SERVER [V]"
+	echoBtn.Text = S.echoBusy and "SERVER..." or "SEND SERVER [B]"
 	autoBtn.Text = "AUTO-SRV: " .. (S.autoServer and "ON" or "OFF")
 	autoBtn.BackgroundColor3 = S.autoServer and Color3.fromRGB(34, 102, 74) or Color3.fromRGB(30, 38, 48)
 	probeS.Text = S.probing and "PROBING..." or "PROBE SMART [P]"
@@ -1026,7 +1026,7 @@ local function onKey(key)
 		pcall(makeBall, 1, false)
 	elseif key == Enum.KeyCode.G then
 		spawnProp("Block")
-	elseif key == Enum.KeyCode.V then
+	elseif key == Enum.KeyCode.B then
 		pcall(serverEcho, aimCF(2), Vector3.new(4, 4, 4), "Block", true)
 	elseif key == Enum.KeyCode.Y then
 		S.autoServer = not S.autoServer
@@ -1060,7 +1060,7 @@ collectRemotes()
 S.items = itemNames()
 S.item = pickDefaultItem()
 local icons = S.items
-S.info = "remotes " .. #S.remotes .. " · items: " .. (#icons > 0 and table.concat(icons, ", ") or "-") .. " · item: " .. tostring(S.item) .. " — P probe · V send server · G block"
+S.info = "remotes " .. #S.remotes .. " · items: " .. (#icons > 0 and table.concat(icons, ", ") or "-") .. " · item: " .. tostring(S.item) .. " — P probe · B send server · G block"
 refreshUI()
 
 -- watchdog: if one of our blocks ends up overlapping you, slide it out (no freeze)
@@ -1088,4 +1088,4 @@ function S.Destroy()
 end
 
 G.BackdoorSpawner = S
-print("[Backdoor v3] ready. F=ball G=block P=probe V=send-server T=throw R=item probe I=cycle item C=clear — item: " .. tostring(S.item))
+print("[Backdoor v3] ready. F=ball G=block P=probe B=send-server T=throw R=item probe I=cycle item C=clear — item: " .. tostring(S.item))
