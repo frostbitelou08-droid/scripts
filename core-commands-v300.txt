@@ -1,0 +1,415 @@
+CORE BOT VERSION 300 — CHAT COMMANDS
+
+Commands start with /. Extra spaces, capitalization and trailing punctuation are accepted.
+Commands are accepted from tradeblair and approved /listen users (owner-only exceptions below).
+Numeric settings use /set NAME NUMBER, /get NAME and /resetsetting NAME.
+For /set, accepted values are 0.0001 through 1000. /resetsetting restores the original default.
+Some settings are internal tuning values; changing them can make the bot behave poorly.
+All settings can also be printed in the bot console using /settings.
+
+GAMEPLAY AND ROLE
+/start — turn autoplay on
+/stop — pause autoplay
+/gk — go goalkeeper
+/ungk — field role
+/mid — field role and leave the goal
+/unmid — return to automatic role selection
+/autogk | /unautogk — enable/disable goalkeeper assistant
+/autodribble | /unautodribble — enable/disable auto dodge
+/evade | /unevade — enable/disable movement evasion
+/ego | /unego — disable/enable normal team passing
+/flick | /unflick — enable/disable flick setting
+/makeway | /unmakeway — enable/disable make-way mode
+/aggressive | /attackstyle — aggressive style
+/cautious | /defensivestyle — cautious style
+/normal | /balanced — balanced style
+/hacks | /unhacks — enable/disable boosts
+/grab | /grab ball | /chase | /chase ball — try to reach the ball for up to five seconds
+/ungrab | /stop chasing — cancel forced chase
+/shoot | /shoot now — try a normal shot at the opposing goal from any distance, when holding the ball
+/slide | /tackle — try to slide
+/jump — try to jump
+/target USER | /mark USER — mark a named opponent when off the ball
+/untarget | /unmark — stop marking
+/follow | /follow me — follow the requester
+/follow USER — follow a player
+/unfollow | /stop following — stop following
+/pass USER — prioritize passes to a player
+/pass me | /passme — prioritize the requester
+/pass random — select a random eligible teammate to prioritize
+/pass nearest — select the nearest eligible teammate to prioritize
+/unpass | /unpassme | /unpass me — clear pass priority
+/speed N — field movement speed bonus percent
+/spinbot — spin at the selected rate
+/spinbot N — set spin to N turns per second and turn it on
+/unspinbot — stop spinning
+/agro range N — set keeper rush range in studs
+
+INFO AND MANAGEMENT
+/status — current autoplay and role status
+/role — current role
+/speedstatus — movement speed status
+/spinstatus — spin status
+/gkstatus — keeper status
+/dodgestatus — dodge status
+/passstatus — pass-priority status
+/commands | /commandlist — print command information to console
+/settings — print all numeric settings to console
+/listen USER — owner grants a player access
+/unlisten USER — owner removes access
+/reset — owner resets command settings
+/iy COMMAND — try an Infinite Yield command, subject to available integration and permissions
+
+NUMERIC SETTINGS — EACH LINE LISTS THREE DISTINCT COMMANDS
+These are exact setting names. N must be between 0.0001 and 1000.
+
+/set field.TickRate N | /get field.TickRate | /resetsetting field.TickRate    [default 20]
+/set field.FastTickRate N | /get field.FastTickRate | /resetsetting field.FastTickRate    [default 32]
+/set field.ShotRange N | /get field.ShotRange | /resetsetting field.ShotRange    [default 65]
+/set field.DirectRange N | /get field.DirectRange | /resetsetting field.DirectRange    [default 55]
+/set field.OpenGoalClearance N | /get field.OpenGoalClearance | /resetsetting field.OpenGoalClearance    [default 5]
+/set field.FlickMinDistance N | /get field.FlickMinDistance | /resetsetting field.FlickMinDistance    [default 38]
+/set field.OwnKeeperLaneRadius N | /get field.OwnKeeperLaneRadius | /resetsetting field.OwnKeeperLaneRadius    [default 12]
+/set field.OwnKeeperHardRadius N | /get field.OwnKeeperHardRadius | /resetsetting field.OwnKeeperHardRadius    [default 5]
+/set field.FlickReach N | /get field.FlickReach | /resetsetting field.FlickReach    [default 14]
+/set field.Gravity N | /get field.Gravity | /resetsetting field.Gravity    [default 196.2]
+/set field.Power.s0 N | /get field.Power.s0 | /resetsetting field.Power.s0    [default 35]
+/set field.Power.s1 N | /get field.Power.s1 | /resetsetting field.Power.s1    [default 85]
+/set field.Power.base N | /get field.Power.base | /resetsetting field.Power.base    [default 0.40]
+/set field.Power.perStud N | /get field.Power.perStud | /resetsetting field.Power.perStud    [default 0.008]
+/set field.Power.min N | /get field.Power.min | /resetsetting field.Power.min    [default 0.30]
+/set field.Power.max N | /get field.Power.max | /resetsetting field.Power.max    [default 0.80]
+/set field.CurvePower.base N | /get field.CurvePower.base | /resetsetting field.CurvePower.base    [default 0.32]
+/set field.CurvePower.perStud N | /get field.CurvePower.perStud | /resetsetting field.CurvePower.perStud    [default 0.0045]
+/set field.CurvePower.min N | /get field.CurvePower.min | /resetsetting field.CurvePower.min    [default 0.35]
+/set field.CurvePower.max N | /get field.CurvePower.max | /resetsetting field.CurvePower.max    [default 0.85]
+/set field.LobPower.base N | /get field.LobPower.base | /resetsetting field.LobPower.base    [default 0.18]
+/set field.LobPower.perStud N | /get field.LobPower.perStud | /resetsetting field.LobPower.perStud    [default 0.0055]
+/set field.LobPower.min N | /get field.LobPower.min | /resetsetting field.LobPower.min    [default 0.22]
+/set field.LobPower.max N | /get field.LobPower.max | /resetsetting field.LobPower.max    [default 1.0]
+/set field.Clearance.pressured N | /get field.Clearance.pressured | /resetsetting field.Clearance.pressured    [default 4]
+/set field.Clearance.normal N | /get field.Clearance.normal | /resetsetting field.Clearance.normal    [default 5.5]
+/set field.Clearance.open N | /get field.Clearance.open | /resetsetting field.Clearance.open    [default 7]
+/set field.HoldTime.pressured N | /get field.HoldTime.pressured | /resetsetting field.HoldTime.pressured    [default 0.20]
+/set field.HoldTime.normal N | /get field.HoldTime.normal | /resetsetting field.HoldTime.normal    [default 0.42]
+/set field.HoldTime.urgent N | /get field.HoldTime.urgent | /resetsetting field.HoldTime.urgent    [default 2.5]
+/set field.PressuredRange N | /get field.PressuredRange | /resetsetting field.PressuredRange    [default 25]
+/set field.KeeperCloseRange N | /get field.KeeperCloseRange | /resetsetting field.KeeperCloseRange    [default 27.3]
+/set field.FlickSafetyRange N | /get field.FlickSafetyRange | /resetsetting field.FlickSafetyRange    [default 20]
+/set field.FlickKeeperSafety N | /get field.FlickKeeperSafety | /resetsetting field.FlickKeeperSafety    [default 27.3]
+/set field.FlickThreatLead N | /get field.FlickThreatLead | /resetsetting field.FlickThreatLead    [default 0.8]
+/set field.ContestRange N | /get field.ContestRange | /resetsetting field.ContestRange    [default 8]
+/set field.TackleRange N | /get field.TackleRange | /resetsetting field.TackleRange    [default 4.0]
+/set field.TeammateYieldMargin N | /get field.TeammateYieldMargin | /resetsetting field.TeammateYieldMargin    [default 4]
+/set field.MarkCoverDistance N | /get field.MarkCoverDistance | /resetsetting field.MarkCoverDistance    [default 8]
+/set field.MarkGoalRadius N | /get field.MarkGoalRadius | /resetsetting field.MarkGoalRadius    [default 22]
+/set field.GK.lineOffset N | /get field.GK.lineOffset | /resetsetting field.GK.lineOffset    [default 3]
+/set field.GK.maxOffset N | /get field.GK.maxOffset | /resetsetting field.GK.maxOffset    [default 10]
+/set field.GK.nearPost N | /get field.GK.nearPost | /resetsetting field.GK.nearPost    [default 0.30]
+/set field.GK.rushRange N | /get field.GK.rushRange | /resetsetting field.GK.rushRange    [default 24]
+/set field.KeeperReach N | /get field.KeeperReach | /resetsetting field.KeeperReach    [default 3.2]
+/set field.KeeperDiveReach N | /get field.KeeperDiveReach | /resetsetting field.KeeperDiveReach    [default 5.5]
+/set field.FieldReach N | /get field.FieldReach | /resetsetting field.FieldReach    [default 2.6]
+/set dodge.QualifyPadding N | /get dodge.QualifyPadding | /resetsetting dodge.QualifyPadding    [default 5]
+/set dodge.ContactPadding N | /get dodge.ContactPadding | /resetsetting dodge.ContactPadding    [default 1.2]
+/set dodge.CloseNow N | /get dodge.CloseNow | /resetsetting dodge.CloseNow    [default 2]
+/set dodge.ScanRange N | /get dodge.ScanRange | /resetsetting dodge.ScanRange    [default 44]
+/set dodge.InterceptSteps N | /get dodge.InterceptSteps | /resetsetting dodge.InterceptSteps    [default 12]
+/set dodge.FireLead N | /get dodge.FireLead | /resetsetting dodge.FireLead    [default 0.10]
+/set dodge.FireGrace N | /get dodge.FireGrace | /resetsetting dodge.FireGrace    [default 0.06]
+/set dodge.RearAim N | /get dodge.RearAim | /resetsetting dodge.RearAim    [default 0.55]
+/set dodge.RearBehind N | /get dodge.RearBehind | /resetsetting dodge.RearBehind    [default 0.20]
+/set gk.diveWindow N | /get gk.diveWindow | /resetsetting gk.diveWindow    [default 1.10]
+/set gk.sampleStep N | /get gk.sampleStep | /resetsetting gk.sampleStep    [default 0.01]
+/set gk.goalBuffer N | /get gk.goalBuffer | /resetsetting gk.goalBuffer    [default 0.045]
+/set gk.planRate N | /get gk.planRate | /resetsetting gk.planRate    [default 24]
+/set gk.urgentRate N | /get gk.urgentRate | /resetsetting gk.urgentRate    [default 60]
+/set gk.urgentWindow N | /get gk.urgentWindow | /resetsetting gk.urgentWindow    [default 0.90]
+/set gk.homeDepth N | /get gk.homeDepth | /resetsetting gk.homeDepth    [default 10]
+/set gk.rushRange N | /get gk.rushRange | /resetsetting gk.rushRange    [default 14]
+/set gk.rushCloseRange N | /get gk.rushCloseRange | /resetsetting gk.rushCloseRange    [default 9]
+/set gk.rushBoxRange N | /get gk.rushBoxRange | /resetsetting gk.rushBoxRange    [default 22]
+/set gk.rushAlignMin N | /get gk.rushAlignMin | /resetsetting gk.rushAlignMin    [default 0.85]
+/set gk.rushAlignWeight N | /get gk.rushAlignWeight | /resetsetting gk.rushAlignWeight    [default 2.5]
+/set gk.rushContactWeight N | /get gk.rushContactWeight | /resetsetting gk.rushContactWeight    [default 0.15]
+/set gk.rushDepthGuard N | /get gk.rushDepthGuard | /resetsetting gk.rushDepthGuard    [default 3.0]
+/set gk.rushDepthAlign N | /get gk.rushDepthAlign | /resetsetting gk.rushDepthAlign    [default 0.35]
+/set gk.rushContactWindow N | /get gk.rushContactWindow | /resetsetting gk.rushContactWindow    [default 0.5]
+/set gk.rushBoxContactWindow N | /get gk.rushBoxContactWindow | /resetsetting gk.rushBoxContactWindow    [default 0.7]
+/set gk.rushPathHorizon N | /get gk.rushPathHorizon | /resetsetting gk.rushPathHorizon    [default 0.3]
+/set gk.rushProbeDistance N | /get gk.rushProbeDistance | /resetsetting gk.rushProbeDistance    [default 7]
+/set gk.rushLeadTime N | /get gk.rushLeadTime | /resetsetting gk.rushLeadTime    [default 0.25]
+/set gk.rushMaxLateral N | /get gk.rushMaxLateral | /resetsetting gk.rushMaxLateral    [default 2.5]
+/set gk.safeDepthPushCap N | /get gk.safeDepthPushCap | /resetsetting gk.safeDepthPushCap    [default 4]
+/set gk.boxDepth N | /get gk.boxDepth | /resetsetting gk.boxDepth    [default 28]
+/set gk.boxDepthMargin N | /get gk.boxDepthMargin | /resetsetting gk.boxDepthMargin    [default 2]
+/set gk.coverRange N | /get gk.coverRange | /resetsetting gk.coverRange    [default 65]
+/set gk.lateralStep N | /get gk.lateralStep | /resetsetting gk.lateralStep    [default 14]
+/set gk.delayedCap N | /get gk.delayedCap | /resetsetting gk.delayedCap    [default 18]
+/set gk.coverLead N | /get gk.coverLead | /resetsetting gk.coverLead    [default 0.10]
+/set gk.coverLeadCap N | /get gk.coverLeadCap | /resetsetting gk.coverLeadCap    [default 2]
+/set gk.homeStart N | /get gk.homeStart | /resetsetting gk.homeStart    [default 1.2]
+/set gk.homeStop N | /get gk.homeStop | /resetsetting gk.homeStop    [default 0.5]
+/set gk.frameAge N | /get gk.frameAge | /resetsetting gk.frameAge    [default 0.12]
+/set gk.closeDepthFloor N | /get gk.closeDepthFloor | /resetsetting gk.closeDepthFloor    [default 3]
+/set gk.closeDepthScale N | /get gk.closeDepthScale | /resetsetting gk.closeDepthScale    [default 0.28]
+/set gk.overheadHeight N | /get gk.overheadHeight | /resetsetting gk.overheadHeight    [default 1.5]
+/set gk.overheadRange N | /get gk.overheadRange | /resetsetting gk.overheadRange    [default 9]
+/set gk.sideFirstThreshold N | /get gk.sideFirstThreshold | /resetsetting gk.sideFirstThreshold    [default 1.5]
+/set gk.lateralCommit N | /get gk.lateralCommit | /resetsetting gk.lateralCommit    [default 0.5]
+/set gk.farLateralFloor N | /get gk.farLateralFloor | /resetsetting gk.farLateralFloor    [default 0.25]
+/set gk.wideThreshold N | /get gk.wideThreshold | /resetsetting gk.wideThreshold    [default 0.55]
+/set gk.wideRamp N | /get gk.wideRamp | /resetsetting gk.wideRamp    [default 0.45]
+/set gk.wideLean N | /get gk.wideLean | /resetsetting gk.wideLean    [default 0.55]
+/set gk.wideDepthCap N | /get gk.wideDepthCap | /resetsetting gk.wideDepthCap    [default 4]
+/set gk.idleDrift N | /get gk.idleDrift | /resetsetting gk.idleDrift    [default 3]
+/set gk.closeDrift N | /get gk.closeDrift | /resetsetting gk.closeDrift    [default 14]
+/set gk.closeDepth N | /get gk.closeDepth | /resetsetting gk.closeDepth    [default 20]
+/set gk.pressRange N | /get gk.pressRange | /resetsetting gk.pressRange    [default 14]
+/set gk.pressGap N | /get gk.pressGap | /resetsetting gk.pressGap    [default 2.5]
+/set gk.idlePressGap N | /get gk.idlePressGap | /resetsetting gk.idlePressGap    [default 1.5]
+/set gk.pressDepthCap N | /get gk.pressDepthCap | /resetsetting gk.pressDepthCap    [default 16]
+/set gk.comeOutMin N | /get gk.comeOutMin | /resetsetting gk.comeOutMin    [default 4]
+/set gk.comeOutMax N | /get gk.comeOutMax | /resetsetting gk.comeOutMax    [default 12]
+/set gk.coverMinGap N | /get gk.coverMinGap | /resetsetting gk.coverMinGap    [default 2]
+/set gk.coverWideMargin N | /get gk.coverWideMargin | /resetsetting gk.coverWideMargin    [default 22]
+/set gk.coverStop N | /get gk.coverStop | /resetsetting gk.coverStop    [default 0.25]
+/set gk.coverStart N | /get gk.coverStart | /resetsetting gk.coverStart    [default 0.7]
+/set gk.threatStop N | /get gk.threatStop | /resetsetting gk.threatStop    [default 0.35]
+/set gk.threatStart N | /get gk.threatStart | /resetsetting gk.threatStart    [default 0.8]
+/set gk.depthFirstThreshold N | /get gk.depthFirstThreshold | /resetsetting gk.depthFirstThreshold    [default 1.4]
+/set gk.depthFirstSideScale N | /get gk.depthFirstSideScale | /resetsetting gk.depthFirstSideScale    [default 0.2]
+/set gk.approachDivisor N | /get gk.approachDivisor | /resetsetting gk.approachDivisor    [default 1.5]
+/set gk.moveResponse N | /get gk.moveResponse | /resetsetting gk.moveResponse    [default 0.10]
+/set gk.targetResponse N | /get gk.targetResponse | /resetsetting gk.targetResponse    [default 0.10]
+/set gk.coverTargetResponse N | /get gk.coverTargetResponse | /resetsetting gk.coverTargetResponse    [default 0.08]
+/set gk.targetDeadzone N | /get gk.targetDeadzone | /resetsetting gk.targetDeadzone    [default 0.55]
+/set gk.manualGrace N | /get gk.manualGrace | /resetsetting gk.manualGrace    [default 0.18]
+/set gk.minMoveFactor N | /get gk.minMoveFactor | /resetsetting gk.minMoveFactor    [default 0.5]
+/set gk.moveDeadzone N | /get gk.moveDeadzone | /resetsetting gk.moveDeadzone    [default 0.70]
+/set gk.threatDeadzone N | /get gk.threatDeadzone | /resetsetting gk.threatDeadzone    [default 0.10]
+/set gk.coverDeadzone N | /get gk.coverDeadzone | /resetsetting gk.coverDeadzone    [default 0.80]
+/set gk.moveRamp N | /get gk.moveRamp | /resetsetting gk.moveRamp    [default 3.0]
+/set gk.recoverRamp N | /get gk.recoverRamp | /resetsetting gk.recoverRamp    [default 2.0]
+/set gk.escapeRamp N | /get gk.escapeRamp | /resetsetting gk.escapeRamp    [default 1.2]
+/set gk.recoverSideScale N | /get gk.recoverSideScale | /resetsetting gk.recoverSideScale    [default 0.45]
+/set gk.lateDepthScale N | /get gk.lateDepthScale | /resetsetting gk.lateDepthScale    [default 0.35]
+/set gk.turnResetDot N | /get gk.turnResetDot | /resetsetting gk.turnResetDot    [default -0.6]
+/set gk.avoidKeep N | /get gk.avoidKeep | /resetsetting gk.avoidKeep    [default 0.55]
+/set gk.avoidBlend N | /get gk.avoidBlend | /resetsetting gk.avoidBlend    [default 0.85]
+/set gk.gaitRate N | /get gk.gaitRate | /resetsetting gk.gaitRate    [default 2.1]
+/set gk.gaitAmount N | /get gk.gaitAmount | /resetsetting gk.gaitAmount    [default 0.02]
+/set gk.softStopDistance N | /get gk.softStopDistance | /resetsetting gk.softStopDistance    [default 1.5]
+/set gk.manualInputGrace N | /get gk.manualInputGrace | /resetsetting gk.manualInputGrace    [default 0.12]
+/set gk.diveContactFloor N | /get gk.diveContactFloor | /resetsetting gk.diveContactFloor    [default 0.03]
+/set gk.carrierBallGap N | /get gk.carrierBallGap | /resetsetting gk.carrierBallGap    [default 9]
+/set gk.pathShoulderScale N | /get gk.pathShoulderScale | /resetsetting gk.pathShoulderScale    [default 0.4]
+/set gk.stateGapGrace N | /get gk.stateGapGrace | /resetsetting gk.stateGapGrace    [default 0.40]
+/set gk.stateGapRetry N | /get gk.stateGapRetry | /resetsetting gk.stateGapRetry    [default 0.04]
+/set gk.planBudgetFraction N | /get gk.planBudgetFraction | /resetsetting gk.planBudgetFraction    [default 0.30]
+/set gk.planBudgetFloor N | /get gk.planBudgetFloor | /resetsetting gk.planBudgetFloor    [default 0.006]
+/set gk.urgentDelayedCap N | /get gk.urgentDelayedCap | /resetsetting gk.urgentDelayedCap    [default 3]
+/set gk.assistRescueCount N | /get gk.assistRescueCount | /resetsetting gk.assistRescueCount    [default 3]
+/set gk.airborneDiveBlock N | /get gk.airborneDiveBlock | /resetsetting gk.airborneDiveBlock    [default 0.03]
+/set gk.jumpMinHeight N | /get gk.jumpMinHeight | /resetsetting gk.jumpMinHeight    [default 2.0]
+/set gk.jumpMaxLateral N | /get gk.jumpMaxLateral | /resetsetting gk.jumpMaxLateral    [default 4.0]
+/set gk.holdMinClearance N | /get gk.holdMinClearance | /resetsetting gk.holdMinClearance    [default 0.15]
+/set gk.coverRefresh N | /get gk.coverRefresh | /resetsetting gk.coverRefresh    [default 0.035]
+/set gk.rushScan N | /get gk.rushScan | /resetsetting gk.rushScan    [default 0.035]
+/set gk.rushSeenTimeout N | /get gk.rushSeenTimeout | /resetsetting gk.rushSeenTimeout    [default 0.2]
+/set gk.rushConfirm N | /get gk.rushConfirm | /resetsetting gk.rushConfirm    [default 0.02]
+/set gk.manualActionGrace N | /get gk.manualActionGrace | /resetsetting gk.manualActionGrace    [default 0.30]
+/set gk.jumpCooldown N | /get gk.jumpCooldown | /resetsetting gk.jumpCooldown    [default 0.35]
+/set gk.jumpTakeoffRise N | /get gk.jumpTakeoffRise | /resetsetting gk.jumpTakeoffRise    [default 0.035]
+/set gk.jumpTakeoffDelayMin N | /get gk.jumpTakeoffDelayMin | /resetsetting gk.jumpTakeoffDelayMin    [default 0.015]
+/set gk.jumpTakeoffDelayMax N | /get gk.jumpTakeoffDelayMax | /resetsetting gk.jumpTakeoffDelayMax    [default 0.20]
+/set gk.jumpRequestTimeout N | /get gk.jumpRequestTimeout | /resetsetting gk.jumpRequestTimeout    [default 0.45]
+/set gk.plannerSampleMaxAge N | /get gk.plannerSampleMaxAge | /resetsetting gk.plannerSampleMaxAge    [default 0.09]
+/set gk.rejectCooldownFloor N | /get gk.rejectCooldownFloor | /resetsetting gk.rejectCooldownFloor    [default 0.25]
+/set gk.stateFutureTolerance N | /get gk.stateFutureTolerance | /resetsetting gk.stateFutureTolerance    [default 0.10]
+/set gk.tiny N | /get gk.tiny | /resetsetting gk.tiny    [default 0.0001]
+/set gk.tinyTime N | /get gk.tinyTime | /resetsetting gk.tinyTime    [default 0.000001]
+/set gk.half N | /get gk.half | /resetsetting gk.half    [default 0.5]
+/set gk.boundsMargin N | /get gk.boundsMargin | /resetsetting gk.boundsMargin    [default 0.01]
+/set gk.boundsCoordScale N | /get gk.boundsCoordScale | /resetsetting gk.boundsCoordScale    [default 0.000001]
+/set gk.contactPaddingFloor N | /get gk.contactPaddingFloor | /resetsetting gk.contactPaddingFloor    [default 1.25]
+/set gk.airHighFraction N | /get gk.airHighFraction | /resetsetting gk.airHighFraction    [default 0.25]
+/set gk.rushAlignFloor N | /get gk.rushAlignFloor | /resetsetting gk.rushAlignFloor    [default 0.30]
+/set gk.rushScoreAlignPenalty N | /get gk.rushScoreAlignPenalty | /resetsetting gk.rushScoreAlignPenalty    [default 0.08]
+/set gk.costHold N | /get gk.costHold | /resetsetting gk.costHold    [default -10]
+/set gk.costJumpDive N | /get gk.costJumpDive | /resetsetting gk.costJumpDive    [default 2]
+/set gk.costJump N | /get gk.costJump | /resetsetting gk.costJump    [default 0.9]
+/set gk.costDive N | /get gk.costDive | /resetsetting gk.costDive    [default 1]
+/set gk.costRearPenalty N | /get gk.costRearPenalty | /resetsetting gk.costRearPenalty    [default 0.18]
+/set gk.costDelayWeight N | /get gk.costDelayWeight | /resetsetting gk.costDelayWeight    [default 0.8]
+/set gk.costClearanceWeight N | /get gk.costClearanceWeight | /resetsetting gk.costClearanceWeight    [default 0.7]
+/set gk.costTimeWeight N | /get gk.costTimeWeight | /resetsetting gk.costTimeWeight    [default 0.05]
+/set gk.urgentSampleStep N | /get gk.urgentSampleStep | /resetsetting gk.urgentSampleStep    [default 0.005]
+/set gk.dtClamp N | /get gk.dtClamp | /resetsetting gk.dtClamp    [default 0.1]
+/set gk.defaultDt N | /get gk.defaultDt | /resetsetting gk.defaultDt    [default 1 / 60]
+/set gk.coverProbeDistance N | /get gk.coverProbeDistance | /resetsetting gk.coverProbeDistance    [default 3]
+/set gk.shoulderMin N | /get gk.shoulderMin | /resetsetting gk.shoulderMin    [default 0.5]
+/set gk.moveDotThreshold N | /get gk.moveDotThreshold | /resetsetting gk.moveDotThreshold    [default 0.99]
+/set gk.cameraDotThreshold N | /get gk.cameraDotThreshold | /resetsetting gk.cameraDotThreshold    [default 0.999]
+/set gk.assistImproveMargin N | /get gk.assistImproveMargin | /resetsetting gk.assistImproveMargin    [default 0.001]
+/set gk.recoverDepth N | /get gk.recoverDepth | /resetsetting gk.recoverDepth    [default 6]
+/set gk.recoverDivisor N | /get gk.recoverDivisor | /resetsetting gk.recoverDivisor    [default 1]
+/set gk.moveMinMagnitude N | /get gk.moveMinMagnitude | /resetsetting gk.moveMinMagnitude    [default 0.001]
+/set gk.desiredMinMagnitude N | /get gk.desiredMinMagnitude | /resetsetting gk.desiredMinMagnitude    [default 0.005]
+/set gk.vectorMinMagnitude N | /get gk.vectorMinMagnitude | /resetsetting gk.vectorMinMagnitude    [default 0.05]
+/set gk.settleFraction N | /get gk.settleFraction | /resetsetting gk.settleFraction    [default 0.5]
+/set gk.startBuffer N | /get gk.startBuffer | /resetsetting gk.startBuffer    [default 0.05]
+/set gk.coverageDepthSideScale N | /get gk.coverageDepthSideScale | /resetsetting gk.coverageDepthSideScale    [default 0.25]
+/set gk.lateRemaining N | /get gk.lateRemaining | /resetsetting gk.lateRemaining    [default 1.3]
+/set gk.midRemaining N | /get gk.midRemaining | /resetsetting gk.midRemaining    [default 0.65]
+/set gk.highBallDepthDrop N | /get gk.highBallDepthDrop | /resetsetting gk.highBallDepthDrop    [default 2.5]
+/set gk.highBallDepthMin N | /get gk.highBallDepthMin | /resetsetting gk.highBallDepthMin    [default 3.5]
+/set gk.highBallHeight N | /get gk.highBallHeight | /resetsetting gk.highBallHeight    [default 5]
+/set gk.halfWidthInset N | /get gk.halfWidthInset | /resetsetting gk.halfWidthInset    [default 2]
+/set gk.pressSideInset N | /get gk.pressSideInset | /resetsetting gk.pressSideInset    [default 4.5]
+/set gk.coverSideInset N | /get gk.coverSideInset | /resetsetting gk.coverSideInset    [default 5]
+/set gk.centralityWidthPad N | /get gk.centralityWidthPad | /resetsetting gk.centralityWidthPad    [default 6]
+/set gk.jumpQueueBlend N | /get gk.jumpQueueBlend | /resetsetting gk.jumpQueueBlend    [default 0.7]
+/set gk.jumpQueueNew N | /get gk.jumpQueueNew | /resetsetting gk.jumpQueueNew    [default 0.3]
+/set gk.pathTravelMin N | /get gk.pathTravelMin | /resetsetting gk.pathTravelMin    [default 0.001]
+/set gk.reapplyMinMagnitude N | /get gk.reapplyMinMagnitude | /resetsetting gk.reapplyMinMagnitude    [default 0.001]
+/set gk.stopDotThreshold N | /get gk.stopDotThreshold | /resetsetting gk.stopDotThreshold    [default 0.99]
+/set gk.unstickMinMove N | /get gk.unstickMinMove | /resetsetting gk.unstickMinMove    [default 0.6]
+/set gk.boxDepthLow N | /get gk.boxDepthLow | /resetsetting gk.boxDepthLow    [default -1]
+/set gk.boxDepthHighPad N | /get gk.boxDepthHighPad | /resetsetting gk.boxDepthHighPad    [default 6]
+/set gk.pathDepthLow N | /get gk.pathDepthLow | /resetsetting gk.pathDepthLow    [default -8]
+/set gk.pathDepthHighPad N | /get gk.pathDepthHighPad | /resetsetting gk.pathDepthHighPad    [default 10]
+/set gk.pathSidePad N | /get gk.pathSidePad | /resetsetting gk.pathSidePad    [default 7]
+/set gk.carrierVerticalSpeed N | /get gk.carrierVerticalSpeed | /resetsetting gk.carrierVerticalSpeed    [default 6]
+/set gk.carrierCloseMin N | /get gk.carrierCloseMin | /resetsetting gk.carrierCloseMin    [default 0.15]
+/set gk.carrierFacing N | /get gk.carrierFacing | /resetsetting gk.carrierFacing    [default 0.4]
+/set gk.carrierClosing N | /get gk.carrierClosing | /resetsetting gk.carrierClosing    [default 1]
+/set gk.carrierRunAway N | /get gk.carrierRunAway | /resetsetting gk.carrierRunAway    [default 4]
+/set gk.sortDelayWeight N | /get gk.sortDelayWeight | /resetsetting gk.sortDelayWeight    [default 0.2]
+/set gk.sortJumpDivePenalty N | /get gk.sortJumpDivePenalty | /resetsetting gk.sortJumpDivePenalty    [default 0.10]
+/set gk.filterForwardMin N | /get gk.filterForwardMin | /resetsetting gk.filterForwardMin    [default 0.9]
+/set gk.filterSideMax N | /get gk.filterSideMax | /resetsetting gk.filterSideMax    [default -0.35]
+/set gk.filterSideMin N | /get gk.filterSideMin | /resetsetting gk.filterSideMin    [default 0.35]
+/set gk.filterSidesMin N | /get gk.filterSidesMin | /resetsetting gk.filterSidesMin    [default 0.35]
+/set gk.jumpVelocityMin N | /get gk.jumpVelocityMin | /resetsetting gk.jumpVelocityMin    [default 1]
+/set gk.passedDepth N | /get gk.passedDepth | /resetsetting gk.passedDepth    [default -1]
+/set gk.landingEpsilon N | /get gk.landingEpsilon | /resetsetting gk.landingEpsilon    [default 1e-6]
+/set gk.delayCandidateEpsilon N | /get gk.delayCandidateEpsilon | /resetsetting gk.delayCandidateEpsilon    [default 0.005]
+/set gk.rushSampleStep N | /get gk.rushSampleStep | /resetsetting gk.rushSampleStep    [default 0.01]
+/set gk.pathSampleStep N | /get gk.pathSampleStep | /resetsetting gk.pathSampleStep    [default 0.05]
+/set gk.divePathMin N | /get gk.divePathMin | /resetsetting gk.divePathMin    [default 0.05]
+/set gk.idleSpeed N | /get gk.idleSpeed | /resetsetting gk.idleSpeed    [default 2]
+/set gk.urgentAlphaRemaining N | /get gk.urgentAlphaRemaining | /resetsetting gk.urgentAlphaRemaining    [default 0.35]
+/set gk.midDepthScale N | /get gk.midDepthScale | /resetsetting gk.midDepthScale    [default 0.6]
+/set gk.settleCap N | /get gk.settleCap | /resetsetting gk.settleCap    [default 0.15]
+/set gk.idleRetry N | /get gk.idleRetry | /resetsetting gk.idleRetry    [default 0.1]
+/set gk.rushRestoreMin N | /get gk.rushRestoreMin | /resetsetting gk.rushRestoreMin    [default 0.01]
+/set gk.emergencyRange N | /get gk.emergencyRange | /resetsetting gk.emergencyRange    [default 10]
+/set gk.emergencyEta N | /get gk.emergencyEta | /resetsetting gk.emergencyEta    [default 0.30]
+/set gk.sidestepScale N | /get gk.sidestepScale | /resetsetting gk.sidestepScale    [default 0.85]
+/set gk.emergencyHeightMargin N | /get gk.emergencyHeightMargin | /resetsetting gk.emergencyHeightMargin    [default 2]
+/set gk.approachSpeed N | /get gk.approachSpeed | /resetsetting gk.approachSpeed    [default 2]
+/set gk.approachMargin N | /get gk.approachMargin | /resetsetting gk.approachMargin    [default 4]
+/set gk.approachMaxDepth N | /get gk.approachMaxDepth | /resetsetting gk.approachMaxDepth    [default 18]
+/set gk.detourStep N | /get gk.detourStep | /resetsetting gk.detourStep    [default 3.2]
+/set gk.detourMinFree N | /get gk.detourMinFree | /resetsetting gk.detourMinFree    [default 1.5]
+/set gk.detourHold N | /get gk.detourHold | /resetsetting gk.detourHold    [default 0.45]
+/set gk.ownCrossingHorizon N | /get gk.ownCrossingHorizon | /resetsetting gk.ownCrossingHorizon    [default 1.6]
+/set gk.ownCrossingStep N | /get gk.ownCrossingStep | /resetsetting gk.ownCrossingStep    [default 0.03]
+/set gk.ownCrossingLead N | /get gk.ownCrossingLead | /resetsetting gk.ownCrossingLead    [default 0.10]
+/set gk.ownCrossingPreferDepth N | /get gk.ownCrossingPreferDepth | /resetsetting gk.ownCrossingPreferDepth    [default 24]
+/set gk.ownCrossingHeight N | /get gk.ownCrossingHeight | /resetsetting gk.ownCrossingHeight    [default 6]
+/set gk.volleyAllowDepth N | /get gk.volleyAllowDepth | /resetsetting gk.volleyAllowDepth    [default 24]
+/set gk.diveBypassEta N | /get gk.diveBypassEta | /resetsetting gk.diveBypassEta    [default 0.3]
+/set gk.diveBypassRange N | /get gk.diveBypassRange | /resetsetting gk.diveBypassRange    [default 6]
+
+INFINITE YIELD DELEGATE ALLOWLIST
+These commands are forwarded to Infinite Yield when available; integration and individual commands may fail.
+
+/iy age
+/iy fly
+/iy unfly
+/iy flyspeed
+/iy vfly
+/iy togglevfly
+/iy vflyspeed
+/iy qefly
+/iy togglefly
+/iy cframefly
+/iy uncframefly
+/iy cframeflyspeed
+/iy float
+/iy unfloat
+/iy togglefloat
+/iy swim
+/iy unswim
+/iy toggleswim
+/iy noclip
+/iy unnoclip
+/iy togglenoclip
+/iy esp
+/iy espteam
+/iy noesp
+/iy esptransparency
+/iy chams
+/iy nochams
+/iy locate
+/iy nolocate
+/iy view
+/iy unview
+/iy freecam
+/iy unfreecam
+/iy freecamspeed
+/iy fov
+/iy fixcam
+/iy enableshiftlock
+/iy firstp
+/iy thirdp
+/iy maxzoom
+/iy minzoom
+/iy camdistance
+/iy antilag
+/iy unantilag
+/iy setfpscap
+/iy removefpscap
+/iy antiafk
+/iy fullbright
+/iy loopfullbright
+/iy unloopfullbright
+/iy ambient
+/iy unambient
+/iy day
+/iy night
+/iy time
+/iy nofog
+/iy brightness
+/iy dncycle
+/iy undncycle
+/iy globalshadows
+/iy unglobalshadows
+/iy restorelighting
+/iy jump
+/iy infjump
+/iy uninfjump
+/iy flyjump
+/iy unflyjump
+/iy autojump
+/iy unautojump
+/iy bunnyhop
+/iy unbunnyhop
+/iy dance
+/iy undance
+/iy emote
+/iy animation
+/iy stopanimations
+/iy refreshanimations
+/iy spin
+/iy unspin
+/iy xray
+/iy unxray
+/iy togglexray
+/iy unloopxray
+/iy antivoid
+/iy unantivoid
+/iy antifling
+/iy unantifling
