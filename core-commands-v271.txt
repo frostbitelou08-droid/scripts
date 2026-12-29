@@ -1,0 +1,41 @@
+CORE CHAT COMMANDS — version 271
+Send these from the Roblox account tradeblair in a chat channel the bot can see.
+The bot tries to reply "yes master" to each recognized command.
+
+core gk                 Make the bot goalkeeper.
+core ungk               Leave goalkeeper role and play the field.
+core mid                Play midfield when the ball is farther away.
+core unmid              Turn midfield mode off and return to automatic role.
+core autodribble        Turn automatic dodge/dribble on.
+core unautodribble      Turn automatic dodge/dribble off.
+core pass me            Keep prioritizing passes to tradeblair, even with ego on.
+core unpass me          Stop prioritizing passes to tradeblair.
+core ego                Turn ordinary teammate passing off.
+core unego              Turn ordinary teammate passing on.
+core on                 Start autoplay.
+core off                Pause autoplay.
+core dodge              Turn automatic dodge on.
+core undodge            Turn automatic dodge off.
+core evade              Turn movement evasion on.
+core unevade            Turn movement evasion off.
+core flick              Enable the flick setting.
+core unflick            Disable the flick setting.
+core makeway            Enable the make-way test.
+core unmakeway          Disable the make-way test.
+core hacks              Turn subtle boosts on.
+core unhacks            Turn subtle boosts off.
+core snitch             Show opponent messages received by the bot's client.
+core unsnitch           Turn snitch off.
+core allow chat         Allow typing on the bot's client.
+core block chat         Prevent the bot's chat box capturing input during play.
+core aggressive         Set aggressive style.
+core cautious           Set cautious style.
+core normal             Set normal style.
+core status             Show current bot status.
+core help               Print all accepted command phrases to the developer console.
+
+Pass-me uses the bot's existing shot-pass controls and needs the ball and a
+spawned tradeblair character. Game rules, chat delivery and input availability
+can prevent a command, reply or pass from succeeding.
+Snitch only sees messages Roblox sends to the bot; it cannot reveal messages
+that are not delivered to its client.
