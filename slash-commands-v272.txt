@@ -1,0 +1,41 @@
+SLASH CHAT COMMANDS — version 272
+Send these from the Roblox account tradeblair in a chat channel the bot can see.
+The bot tries to reply "yes master" to each recognized command.
+
+/gk                 Make the bot goalkeeper.
+/ungk               Leave goalkeeper role and play the field.
+/mid                Play midfield when the ball is farther away.
+/unmid              Turn midfield mode off and return to automatic role.
+/autodribble        Turn automatic dodge/dribble on.
+/unautodribble      Turn automatic dodge/dribble off.
+/passme             Keep prioritizing passes to tradeblair, even with ego on.
+/unpassme           Stop prioritizing passes to tradeblair.
+/ego                Turn ordinary teammate passing off.
+/unego              Turn ordinary teammate passing on.
+/on                 Start autoplay.
+/off                Pause autoplay.
+/dodge              Turn automatic dodge on.
+/undodge            Turn automatic dodge off.
+/evade              Turn movement evasion on.
+/unevade            Turn movement evasion off.
+/flick              Enable the flick setting.
+/unflick            Disable the flick setting.
+/makeway            Enable the make-way test.
+/unmakeway          Disable the make-way test.
+/hacks              Turn subtle boosts on.
+/unhacks            Turn subtle boosts off.
+/snitch             Show opponent messages received by the bot's client.
+/unsnitch           Turn snitch off.
+/allow chat         Allow typing on the bot's client.
+/block chat         Prevent the bot's chat box capturing input during play.
+/aggressive         Set aggressive style.
+/cautious           Set cautious style.
+/normal             Set normal style.
+/status             Show current bot status.
+/commands           Print all accepted command phrases to the developer console.
+
+Pass-me uses the bot's existing shot-pass controls and needs the ball and a
+spawned tradeblair character. Game rules, chat delivery and input availability
+can prevent a command, reply or pass from succeeding.
+Snitch only sees messages Roblox sends to the bot; it cannot reveal messages
+that are not delivered to its client.
