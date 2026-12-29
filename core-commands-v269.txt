@@ -1,0 +1,197 @@
+Core chat commands — send from Roblox account tradeblair.
+All messages must start with core.
+141 accepted phrases across 26 actions.
+
+START
+  core start
+  core go
+  core play
+  core resume
+  core autoplay on
+  core start bot
+
+STOP
+  core stop
+  core pause
+  core halt
+  core stand down
+  core autoplay off
+  core stop bot
+
+GK
+  core go gk
+  core gk
+  core goalkeeper
+  core go keeper
+  core play keeper
+  core go in goal
+
+FIELD
+  core go field
+  core field
+  core outfield
+  core leave gk
+  core play field
+  core exit goal
+
+AUTO
+  core auto role
+  core role auto
+  core automatic role
+  core spawn role
+  core default role
+  core reset role
+
+GK ON
+  core auto gk on
+  core gk on
+  core keeper on
+  core enable gk
+  core enable keeper
+  core goalkeeping on
+
+GK OFF
+  core auto gk off
+  core gk off
+  core keeper off
+  core disable gk
+  core disable keeper
+  core goalkeeping off
+
+DODGE ON
+  core dodge on
+  core dribble on
+  core auto dodge on
+  core enable dodge
+  core enable dribble
+  core auto dribble on
+
+DODGE OFF
+  core dodge off
+  core dribble off
+  core auto dodge off
+  core disable dodge
+  core disable dribble
+  core auto dribble off
+
+EGO ON
+  core ego on
+  core ego
+  core no passing
+  core dont pass
+  core do not pass
+  core disable passing
+
+EGO OFF
+  core ego off
+  core passing on
+  core allow passing
+  core pass to teammates
+  core enable passing
+  core team play
+
+EVADE ON
+  core evade on
+  core movement dodge on
+  core enable evasion
+  core avoid tackles
+  core evasion on
+
+EVADE OFF
+  core evade off
+  core movement dodge off
+  core disable evasion
+  core evasion off
+  core stop evading
+
+FLICK ON
+  core flick on
+  core flicks on
+  core enable flicks
+  core allow flicks
+  core use flicks
+
+FLICK OFF
+  core flick off
+  core flicks off
+  core disable flicks
+  core no flicks
+  core stop flicking
+
+AGGRESSIVE
+  core aggressive
+  core attack mode
+  core play aggressive
+  core aggressive mode
+  core attack more
+
+CAUTIOUS
+  core cautious
+  core safe mode
+  core play safe
+  core cautious mode
+  core play carefully
+
+NORMAL
+  core normal
+  core normal mode
+  core balanced
+  core balanced mode
+  core play normal
+
+MAKEWAY ON
+  core make way
+  core make way on
+  core space mode
+  core enable make way
+  core make space
+
+MAKEWAY OFF
+  core make way off
+  core space mode off
+  core disable make way
+  core stop make way
+  core stop making space
+
+HACKS ON
+  core hacks on
+  core subtle on
+  core enable hacks
+  core enable subtle
+  core boosts on
+
+HACKS OFF
+  core hacks off
+  core subtle off
+  core disable hacks
+  core disable subtle
+  core boosts off
+
+SNITCH ON
+  core snitch
+  core snitch on
+  core watch chat
+  core watch opponents
+  core opponent chat on
+
+SNITCH OFF
+  core snitch off
+  core stop snitch
+  core stop watching chat
+  core stop watching opponents
+  core opponent chat off
+
+STATUS
+  core status
+  core what are you doing
+  core what are you doing now
+  core report
+  core bot status
+
+HELP
+  core help
+  core commands
+  core command list
+  core list commands
+  core what can you do
+
