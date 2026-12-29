@@ -1,0 +1,164 @@
+CORE BOT VERSION 302 — CHAT COMMANDS
+
+Commands start with /. Extra spaces, capitalization and trailing punctuation are accepted.
+tradeblair and /listen users can use bot controls. Delegates have restricted Infinite Yield commands.
+Some Roblox emotes and Infinite Yield actions depend on game and executor support.
+
+GAMEPLAY, EMOTES AND CONTROL ALIASES
+start: /start | /play | /resume | /autoplay | /start bot | /startbot
+stop: /stop | /pause | /pause bot | /pausebot | /stopbot | /unautoplay
+gk: /gk | /goalkeeper | /keeper | /go gk | /go keeper | /go goalkeeper
+field: /ungk | /leave gk | /leave keeper | /field | /go field | /outfield
+mid_on: /mid | /midfield | /go mid | /go midfield | /middle
+mid_off: /unmid | /unmidfield | /stop midfield
+gk_on: /autogk | /auto gk | /keeper on | /gk on
+gk_off: /unautogk | /no auto gk | /keeper off | /gk off
+dodge_on: /autodribble | /auto dribble | /autododge | /auto dodge | /dodge on
+dodge_off: /unautodribble | /no auto dribble | /unautododge | /no auto dodge | /dodge off
+ego_on: /ego | /ego on | /no pass | /no passing
+ego_off: /unego | /ego off | /allow passes | /allow passing
+evade_on: /evade | /evade on | /evasion on
+evade_off: /unevade | /evade off | /evasion off
+flick_on: /flick | /flick on | /flicks on
+flick_off: /unflick | /flick off | /flicks off
+makeway_on: /makeway | /make way | /make space
+makeway_off: /unmakeway | /stop making way | /stop making space
+hacks_on: /hacks | /boosts | /boosts on
+hacks_off: /unhacks | /no boosts | /boosts off
+spin_on: /spinbot | /spin bot | /start spinning
+spin_off: /unspinbot | /stop spinning | /spin off
+passme_on: /passme | /pass me | /pass to me | /give me the ball | /give me ball
+passme_off: /unpassme | /unpass me | /unpass | /stop passing to me | /stop passes
+aggressive: /aggressive | /attackstyle | /attack style | /play aggressive | /play aggressively
+cautious: /cautious | /defensivestyle | /defensive style | /play safe | /play cautious
+normal: /normal | /balanced | /play normal | /play balanced
+role_info: /role
+speed_info: /speedstatus
+spin_info: /spinstatus
+gk_info: /gkstatus
+dodge_info: /dodgestatus
+pass_info: /passstatus
+grab: /grab | /grab ball | /get ball | /get the ball | /chase | /chase ball | /chase the ball | /go to ball
+ungrab: /ungrab | /stop chasing | /stop chase | /cancel chase
+shoot_now: /shoot | /shoot now | /take shot | /take a shot | /shoot ball
+tackle_now: /slide | /tackle | /slide now | /tackle now
+hop_once: /jump | /jump now | /hop
+target_off: /untarget | /unmark | /stop marking | /stop targeting
+follow_me: /follow | /follow me | /come | /come here | /comehere | /come to me | /followme
+follow_off: /unfollow | /stop following | /stop following me | /dont follow | /don't follow | /nofollow
+spamjump_on: /spamjump | /spam jump | /jump repeatedly | /jumping on
+spamjump_off: /unspamjump | /stop jumping | /spamjump off | /jumping off
+emote_wave: /wave | /wave hello
+emote_cheer: /cheer | /celebrate
+emote_laugh: /laugh | /giggle
+emote_point: /point
+sit_down: /sit | /sit down
+stand_up: /stand | /stand up
+status: /status | /bot status
+help: /commands | /commandlist | /command list | /help
+reset: /reset | /reset all | /resetall
+
+ADDITIONAL COMMANDS
+/spamjump N — jump every N seconds (0.25 to 5); /unspamjump stops it
+/speak MESSAGE | /say MESSAGE — say the supplied message in chat
+/taunt — say a random taunt
+/hello | /hi | /gg | /nice | /thanks | /sorry | /wow | /yes | /no — say a phrase
+/follow USER | /come USER — follow a player; /unfollow stops it
+/target USER | /mark USER — mark an opponent off the ball; /untarget stops it
+/pass USER | /pass me | /pass random | /pass nearest — prioritize a player or teammate
+/speed N — movement speed bonus percent
+/spinbot N — spin N turns per second
+/agro range N — keeper aggression range in studs
+/listen USER | /unlisten USER — owner manages who can command the bot
+/iy COMMAND — send an allowed command to Infinite Yield
+
+INFINITE YIELD DELEGATE ALLOWLIST
+These are forwarded only when Infinite Yield is available; support depends on the executor.
+
+/iy age
+/iy fly
+/iy unfly
+/iy flyspeed
+/iy vfly
+/iy togglevfly
+/iy vflyspeed
+/iy qefly
+/iy togglefly
+/iy cframefly
+/iy uncframefly
+/iy cframeflyspeed
+/iy float
+/iy unfloat
+/iy togglefloat
+/iy swim
+/iy unswim
+/iy toggleswim
+/iy noclip
+/iy unnoclip
+/iy togglenoclip
+/iy esp
+/iy espteam
+/iy noesp
+/iy esptransparency
+/iy chams
+/iy nochams
+/iy locate
+/iy nolocate
+/iy view
+/iy unview
+/iy freecam
+/iy unfreecam
+/iy freecamspeed
+/iy fov
+/iy fixcam
+/iy enableshiftlock
+/iy firstp
+/iy thirdp
+/iy maxzoom
+/iy minzoom
+/iy camdistance
+/iy antilag
+/iy unantilag
+/iy setfpscap
+/iy removefpscap
+/iy antiafk
+/iy fullbright
+/iy loopfullbright
+/iy unloopfullbright
+/iy ambient
+/iy unambient
+/iy day
+/iy night
+/iy time
+/iy nofog
+/iy brightness
+/iy dncycle
+/iy undncycle
+/iy globalshadows
+/iy unglobalshadows
+/iy restorelighting
+/iy jump
+/iy infjump
+/iy uninfjump
+/iy flyjump
+/iy unflyjump
+/iy autojump
+/iy unautojump
+/iy bunnyhop
+/iy unbunnyhop
+/iy dance
+/iy undance
+/iy emote
+/iy animation
+/iy stopanimations
+/iy refreshanimations
+/iy spin
+/iy unspin
+/iy xray
+/iy unxray
+/iy togglexray
+/iy unloopxray
+/iy antivoid
+/iy unantivoid
+/iy antifling
+/iy unantifling
