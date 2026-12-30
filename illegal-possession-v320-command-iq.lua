@@ -1,4 +1,4 @@
-local Players=game:GetService("Players")local UIS=game:GetService("UserInputService")local RS=game:GetService("ReplicatedStorage")local RunService=game:GetService("RunService")local player=Players.LocalPlayer local voidCleanup=function()end local env=getgenv and getgenv()or _G if type(env.IllegalPanelStop)=="function"then pcall(env.IllegalPanelStop)end if type(env.IllegalDodgeStop)=="function"then pcall(env.IllegalDodgeStop)end pcall(function()local character=player.Character local humanoid=character and character:FindFirstChildOfClass("Humanoid") if humanoid then humanoid.AutoRotate=true end end) local VERSION="319"
+local Players=game:GetService("Players")local UIS=game:GetService("UserInputService")local RS=game:GetService("ReplicatedStorage")local RunService=game:GetService("RunService")local player=Players.LocalPlayer local voidCleanup=function()end local env=getgenv and getgenv()or _G if type(env.IllegalPanelStop)=="function"then pcall(env.IllegalPanelStop)end if type(env.IllegalDodgeStop)=="function"then pcall(env.IllegalDodgeStop)end pcall(function()local character=player.Character local humanoid=character and character:FindFirstChildOfClass("Humanoid") if humanoid then humanoid.AutoRotate=true end end) local VERSION="320"
 -- Final in-game keybinds from the user's settings screen. Keep O for Kick;
 -- autoplay uses P so a real kick cannot toggle the bot.
 local BINDS={
@@ -12073,5 +12073,6 @@ return execCmd, findCmd, ScaledHolder, true
  chat.startInfiniteYield()
  notify("Chat controls ready. Say /commands.")
 end
+
 
 
