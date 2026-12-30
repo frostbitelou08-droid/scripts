@@ -1,0 +1,214 @@
+# Illegal possession v321 command list
+# Run /commands in-game to print the live A-Z list.
+# Owner: tradeblair
+
+## Core commands
+/aggressive -> aggressive
+/allow passes -> ego_off
+/allow passing -> ego_off
+/attack style -> aggressive
+/attackstyle -> aggressive
+/auto dodge -> dodge_on
+/auto dribble -> dodge_on
+/auto gk -> gk_on
+/autododge -> dodge_on
+/autodribble -> dodge_on
+/autogk -> gk_on
+/autoplay -> start
+/balanced -> normal
+/ball lock -> balllock
+/ball lock off -> unballlock
+/balllock -> balllock
+/boosts -> hacks_on
+/boosts off -> hacks_off
+/boosts on -> hacks_on
+/bot status -> status
+/cancel chase -> ungrab
+/cautious -> cautious
+/celebrate -> emote_cheer
+/chase -> grab
+/chase ball -> grab
+/chase the ball -> grab
+/cheer -> emote_cheer
+/come -> follow_me
+/come here -> follow_me
+/come to me -> follow_me
+/comehere -> follow_me
+/command list -> help
+/commandlist -> help
+/commands -> help
+/defensive style -> cautious
+/defensivestyle -> cautious
+/dodge off -> dodge_off
+/dodge on -> dodge_on
+/dodgestatus -> dodge_info
+/don't follow -> follow_off
+/dont follow -> follow_off
+/ego -> ego_on
+/ego off -> ego_off
+/ego on -> ego_on
+/evade -> evade_on
+/evade off -> evade_off
+/evade on -> evade_on
+/evasion off -> evade_off
+/evasion on -> evade_on
+/everybody -> listeners_info
+/field -> field
+/flick -> flick_on
+/flick off -> flick_off
+/flick on -> flick_on
+/flicks off -> flick_off
+/flicks on -> flick_on
+/follow -> follow_me
+/follow me -> follow_me
+/followme -> follow_me
+/get ball -> grab
+/get the ball -> grab
+/giggle -> emote_laugh
+/give me ball -> passme_on
+/give me the ball -> passme_on
+/gk -> gk
+/gk off -> gk_off
+/gk on -> gk_on
+/gkstatus -> gk_info
+/go field -> field
+/go gk -> gk
+/go goalkeeper -> gk
+/go keeper -> gk
+/go mid -> mid_on
+/go midfield -> mid_on
+/go to ball -> grab
+/goalkeeper -> gk
+/grab -> grab
+/grab ball -> grab
+/hacks -> hacks_on
+/help -> help
+/hop -> hop_once
+/jump -> hop_once
+/jump now -> hop_once
+/jump repeatedly -> spamjump_on
+/jumping off -> spamjump_off
+/jumping on -> spamjump_on
+/keeper -> gk
+/keeper off -> gk_off
+/keeper on -> gk_on
+/laugh -> emote_laugh
+/leave gk -> field
+/leave keeper -> field
+/listeners -> listeners_info
+/lock ball -> balllock
+/make space -> makeway_on
+/make way -> makeway_on
+/makeway -> makeway_on
+/mid -> mid_on
+/middle -> mid_on
+/midfield -> mid_on
+/no auto dodge -> dodge_off
+/no auto dribble -> dodge_off
+/no auto gk -> gk_off
+/no boosts -> hacks_off
+/no pass -> ego_on
+/no passing -> ego_on
+/nofollow -> follow_off
+/normal -> normal
+/outfield -> field
+/owner -> owner_info
+/pass me -> passme_on
+/pass to me -> passme_on
+/passme -> passme_on
+/passstatus -> pass_info
+/pause -> stop
+/pause bot -> stop
+/pausebot -> stop
+/play -> start
+/play aggressive -> aggressive
+/play aggressively -> aggressive
+/play balanced -> normal
+/play cautious -> cautious
+/play normal -> normal
+/play safe -> cautious
+/point -> emote_point
+/reset -> reset
+/reset all -> reset
+/resetall -> reset
+/resume -> start
+/role -> role_info
+/shoot -> shoot_now
+/shoot ball -> shoot_now
+/shoot now -> shoot_now
+/sit -> sit_down
+/sit down -> sit_down
+/slide -> tackle_now
+/slide now -> tackle_now
+/spam jump -> spamjump_on
+/spamjump -> spamjump_on
+/spamjump off -> spamjump_off
+/speedstatus -> speed_info
+/spin bot -> spin_on
+/spin off -> spin_off
+/spinbot -> spin_on
+/spinstatus -> spin_info
+/stand -> stand_up
+/stand up -> stand_up
+/start -> start
+/start bot -> start
+/start spinning -> spin_on
+/startbot -> start
+/status -> status
+/stop -> stop
+/stop chase -> ungrab
+/stop chasing -> ungrab
+/stop following -> follow_off
+/stop following me -> follow_off
+/stop jumping -> spamjump_off
+/stop making space -> makeway_off
+/stop making way -> makeway_off
+/stop marking -> target_off
+/stop midfield -> mid_off
+/stop passes -> passme_off
+/stop passing to me -> passme_off
+/stop spinning -> spin_off
+/stop targeting -> target_off
+/stop watching ball -> unballlock
+/stopbot -> stop
+/tackle -> tackle_now
+/tackle now -> tackle_now
+/take a shot -> shoot_now
+/take shot -> shoot_now
+/unautododge -> dodge_off
+/unautodribble -> dodge_off
+/unautogk -> gk_off
+/unautoplay -> stop
+/unball lock -> unballlock
+/unballlock -> unballlock
+/unego -> ego_off
+/unevade -> evade_off
+/unflick -> flick_off
+/unfollow -> follow_off
+/ungk -> field
+/ungrab -> ungrab
+/unhacks -> hacks_off
+/unmakeway -> makeway_off
+/unmark -> target_off
+/unmid -> mid_off
+/unmidfield -> mid_off
+/unpass -> passme_off
+/unpass me -> passme_off
+/unpassme -> passme_off
+/unspamjump -> spamjump_off
+/unspinbot -> spin_off
+/untarget -> target_off
+/watch ball -> balllock
+/wave -> emote_wave
+/wave hello -> emote_wave
+/who are listeners -> listeners_info
+/who is listening -> listeners_info
+/who is owner -> owner_info
+/who owns you -> owner_info
+
+## Permission rules
+/listen name -> owner confirmation required with /yes
+/freedom name -> owner only; lets that user turn settings off
+/yes -> owner confirms a pending listen, pass, or restricted off command
+Listeners can turn settings on, but cannot add/remove listeners, reset the bot, or grant freedom.
+
