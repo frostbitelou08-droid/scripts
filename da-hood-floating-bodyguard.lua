@@ -1,0 +1,228 @@
+-- Floating bodyguard for Da Hood. Configure the names before running.
+-- Damage attribution depends on the game exposing an attacker tag or attribute.
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local me = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+local OWNER_NAME = "tradeblair"
+local GUARD_NAME = ("ImSoooShyyyy"):lower()
+if not me or me.Name:lower() ~= GUARD_NAME then
+ warn("[Bodyguard] Run this on the ImSoooShyyyy alt only.")
+ return
+end
+if env.DaHoodBodyguardStop then pcall(env.DaHoodBodyguardStop) end
+local state = {alive=true, target=nil, targetUntil=0, lastFire=0, oldHumanoid=nil, objects={}, visual={}, ownerChar=nil, health=nil}
+local function say(text)
+ if state.label then state.label.Text=text end
+ if state.lastMessage~=text then print("[Bodyguard] "..text);state.lastMessage=text end
+end
+local function ownerPlayer()
+ for _,p in ipairs(Players:GetPlayers()) do
+  if p.Name:lower()==OWNER_NAME then return p end
+ end
+end
+local function liveRoot(character)
+ local h=character and character:FindFirstChildOfClass("Humanoid")
+ local r=character and character:FindFirstChild("HumanoidRootPart")
+ if h and r and h.Health>0 then return r,h end
+end
+local function resolvePlayer(value)
+ if typeof(value)=="Instance" then
+  if value:IsA("Player") then return value end
+  local model=value:IsA("Model") and value or value:FindFirstAncestorOfClass("Model")
+  return model and Players:GetPlayerFromCharacter(model) or nil
+ elseif type(value)=="number" then
+  return Players:GetPlayerByUserId(value)
+ elseif type(value)=="string" then
+  for _,p in ipairs(Players:GetPlayers()) do if p.Name:lower()==value:lower() then return p end end
+ end
+end
+local function identifyAttacker(owner,hum)
+ local char=owner.Character
+ for _,container in ipairs({hum,char}) do
+  if container then
+   for _,name in ipairs({"creator","Creator","attacker","Attacker","LastAttacker"}) do
+    local item=container:FindFirstChild(name)
+    if item and (item:IsA("ObjectValue") or item:IsA("IntValue") or item:IsA("NumberValue") or item:IsA("StringValue")) then
+     local p=resolvePlayer(item.Value)
+     if p and p~=owner and p~=me then return p end
+    end
+    local ok,value=pcall(container.GetAttribute,container,name)
+    if ok then
+     local p=resolvePlayer(value)
+     if p and p~=owner and p~=me then return p end
+    end
+   end
+  end
+ end
+ return nil
+end
+local function gunLike(tool)
+ if not tool or not tool:IsA("Tool") then return false end
+ local name=tool.Name:lower()
+ for _,word in ipairs({"gun","revolver","glock","pistol","rifle","smg","shotgun","silencer","tactical","ak47","ar-15"}) do
+  if name:find(word,1,true) then return true end
+ end
+ return tool:FindFirstChild("Ammo",true)~=nil
+end
+local function equipGun(character,hum)
+ for _,item in ipairs(character:GetChildren()) do if gunLike(item) then return item end end
+ local bag=me:FindFirstChildOfClass("Backpack")
+ if bag then
+  for _,item in ipairs(bag:GetChildren()) do
+   if gunLike(item) then hum:EquipTool(item);return item end
+  end
+ end
+end
+local function clearObjects(list)
+ for _,item in ipairs(list) do pcall(function() item:Destroy() end) end
+ table.clear(list)
+end
+local function clearCharacter()
+ if state.oldHumanoid and state.oldHumanoid.Parent and state.oldRotate~=nil then
+  pcall(function() state.oldHumanoid.AutoRotate=state.oldRotate end)
+ end
+ clearObjects(state.objects);clearObjects(state.visual)
+ state.root=nil;state.oldHumanoid=nil;state.oldRotate=nil
+end
+local function setupCharacter(character,root,hum)
+ clearCharacter()
+ state.root=root;state.oldHumanoid=hum;state.oldRotate=hum.AutoRotate
+ local position=Instance.new("BodyPosition")
+ position.Name="BodyguardHover";position.MaxForce=Vector3.new(1e6,1e6,1e6)
+ position.P=6000;position.D=1000;position.Position=root.Position;position.Parent=root
+ local gyro=Instance.new("BodyGyro")
+ gyro.Name="BodyguardFacing";gyro.MaxTorque=Vector3.new(0,1e7,0);gyro.P=16000;gyro.D=1000;gyro.CFrame=root.CFrame;gyro.Parent=root
+ state.position=position;state.gyro=gyro;hum.AutoRotate=false
+ table.insert(state.objects,position);table.insert(state.objects,gyro)
+ -- These cosmetics are created locally and may not appear for other players.
+ local light=Instance.new("PointLight")
+ light.Name="BodyguardGlow";light.Color=Color3.fromRGB(198,34,55);light.Range=12;light.Brightness=1.2;light.Parent=root
+ table.insert(state.visual,light)
+ local aura=Instance.new("ParticleEmitter")
+ aura.Name="BodyguardAura";aura.Color=ColorSequence.new(Color3.fromRGB(15,15,20),Color3.fromRGB(140,22,42))
+ aura.LightEmission=0.35;aura.Rate=16;aura.Lifetime=NumberRange.new(0.5,1.1)
+ aura.Speed=NumberRange.new(0.3,1.2);aura.SpreadAngle=Vector2.new(180,180)
+ aura.Size=NumberSequence.new(0.35);aura.Parent=root;table.insert(state.visual,aura)
+ local highlight=Instance.new("Highlight")
+ highlight.Name="BodyguardOutline";highlight.Adornee=character;highlight.DepthMode=Enum.HighlightDepthMode.Occluded
+ highlight.FillTransparency=1;highlight.OutlineColor=Color3.fromRGB(220,35,65);highlight.OutlineTransparency=0.25;highlight.Parent=character
+ table.insert(state.visual,highlight)
+end
+local function watchOwner(owner,hum)
+ if state.ownerChar==owner.Character and state.health~=nil then return end
+ if state.healthConn then state.healthConn:Disconnect();state.healthConn=nil end
+ state.ownerChar=owner.Character;state.health=hum.Health
+ state.healthConn=hum.HealthChanged:Connect(function(value)
+  local previous=state.health
+  state.health=value
+  if previous and value<previous-0.01 then
+   -- Some experiences replicate the damage tag just after the health change.
+   task.delay(0.12,function()
+    if not state.alive or owner.Character~=state.ownerChar then return end
+    local attacker=identifyAttacker(owner,hum)
+    if attacker and liveRoot(attacker.Character) then
+     state.target=attacker;state.targetUntil=os.clock()+6;state.noAttackerUntil=0
+     say("Protecting "..owner.Name.." from "..attacker.Name)
+    else
+     state.target=nil;state.noAttackerUntil=os.clock()+3;say("Owner hit: attacker not identified")
+    end
+   end)
+  end
+ end)
+end
+local function canSee(character,targetCharacter,from,to)
+ local params=RaycastParams.new();params.FilterType=Enum.RaycastFilterType.Exclude
+ params.FilterDescendantsInstances={character}
+ local hit=Workspace:Raycast(from,to-from,params)
+ return not hit or (hit.Instance and hit.Instance:IsDescendantOf(targetCharacter))
+end
+local vimOK,vim=pcall(game.GetService,game,"VirtualInputManager")
+local function aimAndShoot(character,gun,targetRoot)
+ local camera=Workspace.CurrentCamera
+ if not camera or not gun or not targetRoot then return false end
+ if not canSee(character,targetRoot.Parent,camera.CFrame.Position,targetRoot.Position) then return false end
+ camera.CFrame=CFrame.lookAt(camera.CFrame.Position,targetRoot.Position)
+ if vimOK and vim then
+  local size=camera.ViewportSize
+  pcall(function() vim:SendMouseMoveEvent(size.X*0.5,size.Y*0.5,game) end)
+ end
+ -- Let the camera and mouse update before the tool reads its aim.
+ task.spawn(function()
+  RunService.RenderStepped:Wait()
+  if state.alive and gun.Parent==character and targetRoot.Parent
+   and state.target and state.target.Character==targetRoot.Parent then
+   pcall(function()gun:Activate()end)
+  end
+ end)
+ return true
+end
+local playerGui=me:WaitForChild("PlayerGui",10)
+if playerGui then
+ local gui=Instance.new("ScreenGui");gui.Name="FloatingBodyguard";gui.ResetOnSpawn=false;gui.Parent=playerGui
+ local frame=Instance.new("Frame");frame.Size=UDim2.fromOffset(270,78);frame.Position=UDim2.new(0,18,0.5,-39)
+ frame.BackgroundColor3=Color3.fromRGB(20,20,27);frame.BorderSizePixel=0;frame.Active=true;frame.Draggable=true;frame.Parent=gui
+ local corner=Instance.new("UICorner",frame);corner.CornerRadius=UDim.new(0,9)
+ local label=Instance.new("TextLabel");label.BackgroundTransparency=1;label.Position=UDim2.fromOffset(10,8);label.Size=UDim2.fromOffset(250,28)
+ label.Text="BODYGUARD: starting";label.TextColor3=Color3.fromRGB(245,230,233);label.TextSize=13;label.Font=Enum.Font.GothamSemibold;label.TextWrapped=true;label.Parent=frame
+ state.label=label
+ local close=Instance.new("TextButton");close.Position=UDim2.fromOffset(10,42);close.Size=UDim2.fromOffset(250,27);close.Text="STOP BODYGUARD"
+ close.BackgroundColor3=Color3.fromRGB(110,25,40);close.BorderSizePixel=0;close.TextColor3=Color3.new(1,1,1);close.Font=Enum.Font.GothamBold;close.TextSize=12;close.Parent=frame
+ local round=Instance.new("UICorner",close);round.CornerRadius=UDim.new(0,6)
+ state.gui=gui;close.Activated:Connect(function()if env.DaHoodBodyguardStop then env.DaHoodBodyguardStop() end end)
+end
+local function stop()
+ if not state.alive then return end
+ state.alive=false
+ if state.loop then state.loop:Disconnect() end
+ if state.healthConn then state.healthConn:Disconnect() end
+ clearCharacter()
+ if state.gui then state.gui:Destroy() end
+ if env.DaHoodBodyguardStop==stop then env.DaHoodBodyguardStop=nil end
+end
+env.DaHoodBodyguardStop=stop
+local lastTick=0
+state.loop=RunService.Heartbeat:Connect(function()
+ if not state.alive or os.clock()-lastTick<0.08 then return end
+ lastTick=os.clock()
+ local owner=ownerPlayer()
+ local ownerRoot,ownerHum
+ if owner then ownerRoot,ownerHum=liveRoot(owner.Character) end
+ local character=me.Character
+ local root,hum=liveRoot(character)
+ if not root or not ownerRoot then
+  if state.root then clearCharacter() end
+  say("Waiting for Tradeblair and guard")
+  return
+ end
+ watchOwner(owner,ownerHum)
+ if state.root~=root then setupCharacter(character,root,hum) end
+ local target=state.target
+ local targetRoot=target and liveRoot(target.Character)
+ if not targetRoot or os.clock()>state.targetUntil then state.target=nil;targetRoot=nil end
+ -- Follow just behind and beside the owner, hovering above the floor.
+ local desired=ownerRoot.Position-ownerRoot.CFrame.LookVector*3+ownerRoot.CFrame.RightVector*2+Vector3.new(0,3.5,0)
+ if targetRoot then
+  local away=ownerRoot.Position-targetRoot.Position
+  if away.Magnitude>0.1 then desired=ownerRoot.Position-away.Unit*3+Vector3.new(0,4,0) end
+ end
+ state.position.Position=desired
+ local aim=targetRoot and targetRoot.Position or ownerRoot.Position+ownerRoot.CFrame.LookVector*12
+ local flat=Vector3.new(aim.X,root.Position.Y,aim.Z)
+ if (flat-root.Position).Magnitude>0.1 then state.gyro.CFrame=CFrame.lookAt(root.Position,flat) end
+ if targetRoot then
+  local gun=equipGun(character,hum)
+  if not gun then say("Need a gun in inventory");return end
+  if os.clock()-state.lastFire>=0.22 then
+   state.lastFire=os.clock()
+   if aimAndShoot(character,gun,targetRoot) then say("Aiming at "..target.Name)
+   else say("Target blocked or aim unavailable") end
+  end
+ else
+  if state.label and os.clock()>=(state.noAttackerUntil or 0) then state.label.Text="BODYGUARD: following "..owner.Name end
+ end
+end)
+say("Ready. Following Tradeblair.")
+
